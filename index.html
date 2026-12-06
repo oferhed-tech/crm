@@ -751,6 +751,7 @@ function drawDetail(){
       ${i.email?`<a href="mailto:${esc(i.email)}?body=${encodeURIComponent(i.draft||'')}"><b>✉️</b>מייל</a>`:`<button onclick="const n=document.getElementById('note');n.closest('details').open=true;n.focus()"><b>📝</b>הערה</button>`}
     </div>
     ${!isDone(i)?`<button class="nrb" onclick="markIrrelevant()">🚫 לא רלוונטי – להעביר לארכיון</button>`:''}
+    ${(i.name || phoneOf(i)) && !isEvent(i) ? `<button class="nrb" style="margin-top:8px;color:#a4262c;border-color:#f1c4c7" onclick="blockPerson()">⛔ חסום – לא לקבל ממנו פניות</button>`:''}
 
     ${!isEvent(i) && personKey(i) ? `<details class="sec" open id="personSec"><summary>📂 כל הפניות של הפונה</summary><div class="plist" id="personList">${personRows(i)}</div><div class="plist" id="personArch" style="margin-top:8px"><div class="hint">טוען פניות קודמות מהארכיון…</div></div></details>` : ''}
 
@@ -891,6 +892,18 @@ async function markIrrelevant(id){
   }, 6000);
   try{ await call('updateItem', i.id, i.row, {status:'לא רלוונטי'}, 'סטטוס: לא רלוונטי'); }
   catch(e){ S.items.splice(Math.max(idx,0), 0, i); render(); toast('שגיאה: ' + (e.message||e)); }
+}
+async function blockPerson(){
+  const i = S.cur; if(!i) return;
+  const who = displayName(i);
+  if(!confirm('לחסום את ' + who + '?\n\nהודעות ממנו לא יירשמו יותר בכלל, והפניות הפתוחות שלו ייסגרו.\nלביטול החסימה: מוחקים את השורה שלו בלשונית "חסומים" בגיליון.')) return;
+  try{
+    const r = await call('blockContact', i.name || '', phoneOf(i) || '');
+    const ids = (r && r.closed) || [];
+    S.items = S.items.filter(x => ids.indexOf(x.id) === -1);
+    closeItem(); render();
+    toast('⛔ ' + who + ' נחסם' + (ids.length ? ' · נסגרו ' + ids.length + ' פניות' : ''));
+  }catch(e){ toast('שגיאה: ' + (e.message||e)); }
 }
 function setStatus(s){ return save({status: s}, 'סטטוס: ' + s, s==='טופל'?'סומן כטופל ✅':'עודכן ✓'); }
 function toggleUrgent(){ const u = isUrgent(S.cur) ? 'רגיל' : 'דחוף'; return save({urgency: u}, 'דחיפות: ' + u); }
