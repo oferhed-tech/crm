@@ -810,6 +810,13 @@ function evSections(i){
     <div class="sec" id="sumSec" style="${needsSummary(i)?'border:2px solid #c9372c':''}">
       <h3>📝 סיכום ${i.type==='תזכורת'?'':'פגישה'} ${needsSummary(i)?'<span class="tag r">הפגישה הסתיימה – חסר סיכום</span>':''}</h3>
       ${i.msum?`<div class="msum">${esc(i.msum)}</div>`:''}
+      ${i.type==='פגישה'?`<div class="rec" style="margin:8px 0 12px">
+        <button class="btn" style="width:100%;background:#c9372c" onclick="pickRecording('recCap')">🎙️ הקלט פרוטוקול (רשמקול)</button>
+        <button class="btn ghost" style="width:100%;margin-top:6px" onclick="pickRecording('recFile')">📎 העלה הקלטה קיימת</button>
+        <input type="file" id="recCap" accept="audio/*" capture style="display:none" onchange="uploadRecording(this)">
+        <input type="file" id="recFile" accept="audio/*,.m4a,.mp3,.wav,.ogg,.aac,.amr,.3gp" style="display:none" onchange="uploadRecording(this)">
+        <div class="hint" id="recStatus">ההקלטה נשלחת ל-Gemini, שמכין פרוטוקול: מה דובר, החלטות ומשימות, והודעת סיכום מוכנה לשליחה.</div>
+      </div>`:''}
       <label class="hint" style="margin-top:4px">🗣️ מה היה בפגישה? (מה דובר, מה סוכם)</label>
       <div class="inline" style="align-items:flex-start;margin-top:4px">
         <button class="mic" id="sumMic" onclick="dictate('sumNotes','sumMic')">🎙️</button>
@@ -838,6 +845,49 @@ async function summarize(){
   const full = S.cur.msum ? (S.cur.msum + '\n\nתוספת: ' + notes) : notes;
   try{ const u = await call('saveMeetingSummary', S.cur.id, S.cur.row, full, todo); Object.assign(S.cur, u); drawDetail(); toast('הסיכום נשמר ✓ – ההודעה מוכנה בתשובה המוכנה'); }
   catch(e){ toast('שגיאה: ' + (e.message||e)); b.disabled = false; b.textContent = '✨ שמור וסכם עם Claude'; }
+}
+/* ---------- meeting protocol from a phone recording (Gemini) ---------- */
+let REC_TARGET = null;
+function pickRecording(inputId){
+  if(!S.cur) return;
+  REC_TARGET = { id: S.cur.id, row: S.cur.row };
+  const el = document.getElementById(inputId); if(el) el.click();
+}
+function blobToB64(blob){
+  return new Promise((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = () => bad(r.error); r.readAsDataURL(blob); });
+}
+async function uploadRecording(inp){
+  const f = inp.files && inp.files[0]; inp.value = '';
+  if(!f) return;
+  const t = REC_TARGET || (S.cur ? { id: S.cur.id, row: S.cur.row } : null);
+  if(!t){ toast('פתח את כרטיס הפגישה ונסה שוב'); return; }
+  const set = m => { const e = document.getElementById('recStatus'); if(e && S.cur && S.cur.id === t.id) e.textContent = m; };
+  const CH = 8 * 1024 * 1024;
+  let wake = null; try{ wake = await navigator.wakeLock.request('screen'); }catch(e){}
+  try{
+    toast('🎙️ מעלה את ההקלטה…');
+    set('מעלה את ההקלטה… 0%');
+    const sid = await call('audioStart', t.id, t.row, f.type || '', f.size, f.name || '');
+    for(let off = 0; off < f.size; off += CH){
+      const end = Math.min(f.size, off + CH);
+      const b64 = await blobToB64(f.slice(off, end));
+      await call('audioChunk', sid, off, b64, end >= f.size);
+      set('מעלה את ההקלטה… ' + Math.round(end / f.size * 100) + '%');
+    }
+    set('✨ Gemini מקשיב ומכין פרוטוקול… (בפגישה ארוכה זה יכול לקחת דקה-שתיים, אל תסגור את האפליקציה)');
+    const u = await call('audioProtocol', sid);
+    const it = S.items.find(x => x.id === t.id);
+    if(it && u) Object.assign(it, u);
+    if(S.cur && S.cur.id === t.id){ if(u) Object.assign(S.cur, u); drawDetail(); }
+    toast('הפרוטוקול מוכן ✓ – נשמר בסיכום הפגישה, והודעת הסיכום מוכנה');
+  }catch(e){
+    const m = String(e.message || e);
+    set('שגיאה: ' + m + ' – אפשר לנסות שוב עם "העלה הקלטה קיימת"');
+    toast('שגיאה בהעלאה: ' + m);
+  }finally{
+    try{ if(wake) wake.release(); }catch(e){}
+    REC_TARGET = null;
+  }
 }
 let DREC = null;
 function dictate(targetId, btnId){
