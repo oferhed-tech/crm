@@ -735,7 +735,7 @@ function openEliTask(){
   setTimeout(() => { const s = document.getElementById('tkSum'); if (s) s.focus(); }, 50);
 }
 async function saveTicket(){
-  if(DREC){ try{DREC.stop()}catch(e){} }
+  stopDictation();
   const g = k => document.getElementById(k).value.trim();
   if(!g('tkSum') && !g('tkName')){ toast('כתוב מי פנה ומה הבקשה'); return; }
   const b = document.getElementById('tkGo'); b.disabled = true;
@@ -970,11 +970,10 @@ function evSections(i){
       <h3>📝 סיכום ${i.type==='תזכורת'?'':'פגישה'} ${needsSummary(i)?'<span class="tag r">הפגישה הסתיימה – חסר סיכום</span>':''}</h3>
       ${i.msum?`<div class="msum">${esc(i.msum)}</div>`:''}
       ${i.type==='פגישה'?`<div class="rec" style="margin:8px 0 12px">
-        <button class="btn" style="width:100%;background:var(--bad)" onclick="pickRecording('recCap')">🎙️ הקלט פרוטוקול (רשמקול)</button>
+        <button class="btn" id="recBtn" style="width:100%;background:var(--bad)" onclick="toggleRecorder()">${recBtnText(i)}</button>
         <button class="btn ghost" style="width:100%;margin-top:6px" onclick="pickRecording('recFile')">📎 העלה הקלטה קיימת</button>
-        <input type="file" id="recCap" accept="audio/*" capture style="display:none" onchange="uploadRecording(this)">
         <input type="file" id="recFile" accept="audio/*,.m4a,.mp3,.wav,.ogg,.aac,.amr,.3gp" style="display:none" onchange="uploadRecording(this)">
-        <div class="hint" id="recStatus">ההקלטה נשלחת ל-Gemini, שמכין פרוטוקול: מה דובר, החלטות ומשימות, והודעת סיכום מוכנה לשליחה.</div>
+        <div class="hint" id="recStatus">${(MREC && MREC.t.id===i.id) ? 'מקליט… המסך יישאר דלוק. לחץ "עצור ושלח" בסוף הפגישה.' : 'ההקלטה נעשית כאן באפליקציה ונשלחת ל-Gemini, שמכין פרוטוקול: מה דובר, החלטות ומשימות, והודעת סיכום מוכנה לשליחה.'}</div>
       </div>`:''}
       <label class="hint" style="margin-top:4px">🗣️ מה היה בפגישה? (מה דובר, מה סוכם)</label>
       <div class="inline" style="align-items:flex-start;margin-top:4px">
@@ -997,7 +996,7 @@ async function reschedule(){
   catch(e){ toast('שגיאה: ' + (e.message||e)); }
 }
 async function summarize(){
-  if(DREC){ try{DREC.stop()}catch(e){} }
+  stopDictation();
   const notes = document.getElementById('sumNotes').value.trim(), todo = document.getElementById('sumTodo').value.trim();
   if(!notes && !todo){ toast('הקלט או כתוב מה היה בפגישה'); return; }
   const b = document.getElementById('sumGo'); b.disabled = true; b.textContent = 'מסכם…';
@@ -1019,7 +1018,11 @@ async function uploadRecording(inp){
   const f = inp.files && inp.files[0]; inp.value = '';
   if(!f) return;
   const t = REC_TARGET || (S.cur ? { id: S.cur.id, row: S.cur.row } : null);
+  REC_TARGET = null;
   if(!t){ toast('פתח את כרטיס הפגישה ונסה שוב'); return; }
+  return uploadFile(f, t, false);
+}
+async function uploadFile(f, t, fromApp){
   const set = m => { const e = document.getElementById('recStatus'); if(e && S.cur && S.cur.id === t.id) e.textContent = m; };
   const CH = 8 * 1024 * 1024;
   let wake = null; try{ wake = await navigator.wakeLock.request('screen'); }catch(e){}
@@ -1041,26 +1044,104 @@ async function uploadRecording(inp){
     toast('הפרוטוקול מוכן ✓ – נשמר בסיכום הפגישה, והודעת הסיכום מוכנה');
   }catch(e){
     const m = String(e.message || e);
-    set('שגיאה: ' + m + ' – אפשר לנסות שוב עם "העלה הקלטה קיימת"');
-    toast('שגיאה בהעלאה: ' + m);
+    const he = m.indexOf('UNSUPPORTED_AUDIO') === 0 ? 'סוג הקובץ הזה לא נתמך (AMR/3GP). הקלט בכפתור ההקלטה באפליקציה, או במקליט של סמסונג ושלח קובץ m4a.'
+             : m.indexOf('NO_KEY') === 0 ? 'חסר מפתח Gemini בהגדרות הסקריפט.'
+             : m === 'Failed to fetch' ? 'אין חיבור לאינטרנט, או שהחיבור נפל באמצע.' : m;
+    set('שגיאה: ' + he + (fromApp ? '' : ' – אפשר לנסות שוב עם "העלה הקלטה קיימת"'));
+    toast('שגיאה בהעלאה: ' + he);
+    if(fromApp) keepCopy(f, t);
   }finally{
     try{ if(wake) wake.release(); }catch(e){}
-    REC_TARGET = null;
   }
+}
+// if sending failed, the recording is not lost: offer to save it on the phone and to try again
+function keepCopy(f, t){
+  const e = document.getElementById('recStatus');
+  if(!e || !S.cur || S.cur.id !== t.id) return;
+  const url = URL.createObjectURL(f);
+  LAST_REC = { f, t };
+  e.innerHTML += '<br><a class="btn ghost" style="margin-top:6px" href="' + url + '" download="' + f.name + '">💾 שמור את ההקלטה בטלפון</a>'
+    + '<button class="btn" style="width:100%;margin-top:6px" onclick="retryLast()">🔁 נסה לשלוח שוב</button>';
+}
+let LAST_REC = null;
+function retryLast(){ if(LAST_REC) uploadFile(LAST_REC.f, LAST_REC.t, true); }
+
+/* ---------- in-app recorder (no time limit, no outside app) ---------- */
+let MREC = null;
+const fmtDur = ms => { const s = Math.floor(ms / 1000); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+function recBtnText(i){ return (MREC && MREC.t.id === i.id) ? '⏹ עצור ושלח (' + fmtDur(Date.now() - MREC.t0) + ')' : '🎙️ הקלט פרוטוקול'; }
+async function toggleRecorder(){
+  if(MREC){ if(MREC.mr.state !== 'inactive') MREC.mr.stop(); return; }
+  if(!S.cur) return;
+  if(!navigator.mediaDevices || !window.MediaRecorder){ toast('ההקלטה לא נתמכת כאן – אפשר להקליט במקליט של הטלפון ולהשתמש ב"העלה הקלטה קיימת"'); return; }
+  const t = { id: S.cur.id, row: S.cur.row };
+  let stream;
+  try{ stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } }); }
+  catch(e){ toast('אין גישה למיקרופון – לחץ על המנעול ליד הכתובת ← הרשאות ← מיקרופון ← אפשר'); return; }
+  const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find(x => MediaRecorder.isTypeSupported(x)) || '';
+  const opt = { audioBitsPerSecond: 32000 }; if(type) opt.mimeType = type;
+  const mr = new MediaRecorder(stream, opt);
+  const parts = [];
+  let wake = null;
+  const getWake = async () => { try{ wake = await navigator.wakeLock.request('screen'); }catch(e){} };
+  const onVis = () => { if(document.visibilityState === 'visible' && MREC) getWake(); };
+  const onLeave = ev => { ev.preventDefault(); ev.returnValue = ''; };
+  await getWake();
+  document.addEventListener('visibilitychange', onVis);
+  window.addEventListener('beforeunload', onLeave);
+  MREC = { mr, t, t0: Date.now(), timer: setInterval(() => {
+    const b = document.getElementById('recBtn');
+    if(b && S.cur && S.cur.id === t.id) b.textContent = recBtnText(S.cur);
+  }, 1000) };
+  mr.ondataavailable = e => { if(e.data && e.data.size) parts.push(e.data); };
+  mr.onstop = () => {
+    clearInterval(MREC.timer);
+    stream.getTracks().forEach(x => x.stop());
+    document.removeEventListener('visibilitychange', onVis);
+    window.removeEventListener('beforeunload', onLeave);
+    try{ if(wake) wake.release(); }catch(e){}
+    MREC = null;
+    if(S.cur && S.cur.id === t.id) drawDetail();
+    const mt = (mr.mimeType || type || 'audio/webm').split(';')[0];
+    const ext = mt.indexOf('mp4') > -1 ? 'm4a' : mt.indexOf('ogg') > -1 ? 'ogg' : 'webm';
+    const blob = new Blob(parts, { type: mt });
+    if(!blob.size){ toast('ההקלטה ריקה – נסה שוב'); return; }
+    uploadFile(new File([blob], 'meeting.' + ext, { type: mt }), t, true);
+  };
+  // if Android takes the microphone away (a phone call, for example), keep what was recorded so far
+  stream.getAudioTracks().forEach(tr => tr.onended = () => { try{ if(mr.state !== 'inactive') mr.stop(); }catch(e){} });
+  mr.start(10000);
+  drawDetail();
+  toast('🎙️ מקליט – המסך יישאר דלוק עד שתעצור');
 }
 let DREC = null;
 function dictate(targetId, btnId){
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const btn = document.getElementById(btnId), ta = document.getElementById(targetId);
   if(!SR){ toast('אפשר להשתמש במיקרופון של המקלדת'); ta.focus(); return; }
-  if(DREC){ try{DREC.stop()}catch(e){}; return; }
-  const base = ta.value ? ta.value + ' ' : '';
-  DREC = new SR(); DREC.lang = 'he-IL'; DREC.interimResults = true; DREC.continuous = true;
-  DREC.onresult = e => { ta.value = base + Array.from(e.results).map(r=>r[0].transcript).join(' '); };
-  DREC.onerror = () => {};
-  DREC.onend = () => { btn.classList.remove('on'); DREC = null; };
-  try{ DREC.start(); btn.classList.add('on'); }catch(e){ DREC = null; }
+  if(DREC){ stopDictation(); return; }
+  // the phone stops listening after a short pause, so we start it again until you press the button
+  const st = { keep: true, r: null, fails: 0 };
+  DREC = st;
+  const done = () => { btn.classList.remove('on'); if(DREC === st) DREC = null; };
+  const run = () => {
+    const base = ta.value.trim() ? ta.value.trim() + ' ' : '';
+    const r = new SR(); st.r = r;
+    r.lang = 'he-IL'; r.interimResults = true; r.continuous = true;
+    r.onresult = e => { st.fails = 0; ta.value = base + Array.from(e.results).map(x => x[0].transcript).join(' '); };
+    r.onerror = e => {
+      if(['not-allowed', 'service-not-allowed', 'audio-capture'].indexOf(e.error) > -1){ st.keep = false; toast('אין גישה למיקרופון – בדוק את ההרשאות'); }
+      else if(e.error === 'network'){ st.fails++; }
+    };
+    r.onend = () => {
+      if(st.keep && DREC === st && st.fails < 5){ setTimeout(() => { if(st.keep && DREC === st){ try{ run(); }catch(e){ done(); } } else done(); }, 200); }
+      else done();
+    };
+    r.start();
+  };
+  try{ run(); btn.classList.add('on'); }catch(e){ done(); }
 }
+function stopDictation(){ if(DREC){ const st = DREC; st.keep = false; DREC = null; try{ st.r && st.r.stop(); }catch(e){} } }
 
 function useTpl(k){
   const t = S.templates[k]; if(!t) return;
