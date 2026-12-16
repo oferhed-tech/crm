@@ -1310,7 +1310,8 @@ async function sendCmd(){
       }
     });
     out.innerHTML = html || '<div class="reply">לא הבנתי, נסה שוב במילים אחרות.</div>';
-    if(autoWa && waCount === 1) { autoOpenApp(autoWa); } else { say(r.reply); }
+    if(r.pushed) { say(r.reply); }                          // MacroDroid opened it on the phone – no Chrome "open app?" question
+    else if(autoWa && waCount === 1) { autoOpenApp(autoWa); } else { say(r.reply); }
     render(); if(S.cur) { S.cur = S.items.find(i=>i.id===S.cur.id) || S.cur; drawDetail(); }
   }catch(e){
     const m = String(e.message||e);
