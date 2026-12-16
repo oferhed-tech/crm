@@ -167,6 +167,10 @@
   details.sec[open] summary{margin-bottom:10px}
   .sec h3{font-size:14px}
   .tpl{font-size:14px;padding:8px 12px}
+  .wres{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:right;padding:11px 12px;margin:5px 0;border:1px solid var(--line);border-radius:12px;background:#fff;font:inherit;font-size:16px;color:var(--ink)}
+  .wres small{color:var(--muted);direction:ltr}
+  .wato{background:#e9f9ef;border:1px solid #bfe6d0;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:16px}
+  #waQueue .res{border:1px solid #bfe6d0}
   .newgrid{display:grid;gap:10px}
   .newgrid button{font-size:18px;padding:18px 16px;border-radius:16px;border:1px solid var(--line);background:#fff;text-align:right;font-family:inherit;display:flex;gap:12px;align-items:center}
   .newgrid button b{font-size:28px;font-weight:400}
@@ -193,6 +197,7 @@
   <div class="top">
     <h1 id="hdrT">📋 פניות</h1>
     <div style="display:flex;gap:6px">
+      <button class="iconbtn" onclick="openWa()">💬 וואטסאפ</button>
       <button class="iconbtn" onclick="load()">⟳ רענן</button>
     </div>
   </div>
@@ -205,6 +210,7 @@
   </div>
 </header>
 
+<div id="waQueue"></div>
 <div id="report"></div>
 <div class="bar"><input class="search" id="q" placeholder="🔍 חיפוש שם, טלפון או נושא…" oninput="render()"></div>
 <div class="tabs" id="tabs"></div>
@@ -228,6 +234,7 @@
       <button onclick="closeSheet('newSheet');openNewTicket()"><b>📝</b><span>פנייה חדשה<small>מישהו פנה בטלפון או בעל פה</small></span></button>
       <button onclick="closeSheet('newSheet');openNewEvent();setKind('פגישה')"><b>🤝</b><span>פגישה<small>נכנסת ליומן עם התראה, ואחריה מקליטים סיכום</small></span></button>
       <button onclick="closeSheet('newSheet');openNewEvent();setKind('תזכורת')"><b>⏰</b><span>תזכורת<small>משהו שצריך לזכור לעשות בזמן מסוים</small></span></button>
+      <button onclick="closeSheet('newSheet');openWa()"><b>💬</b><span>וואטסאפ לאיש קשר<small>לכל אחד מאנשי הקשר, גם בלי פנייה</small></span></button>
       <button onclick="closeSheet('newSheet');openCmd()"><b>🎤</b><span>להגיד בקול<small>"תפתח פנייה ל..." / "תקבע לי פגישה עם..."</small></span></button>
     </div>
   </div>
@@ -248,6 +255,26 @@
     <label class="hint">מחלקה</label><select id="tkDept"></select>
     <label class="chk"><input type="checkbox" id="tkUrg"> 🔴 דחוף</label>
     <button class="btn" style="width:100%;margin-top:14px" id="tkGo" onclick="saveTicket()">שמור פנייה</button>
+  </div>
+</div>
+
+<div class="sheet" id="waSheet" onclick="if(event.target===this)closeSheet('waSheet')">
+  <div class="box">
+    <h2>💬 וואטסאפ לאיש קשר <button class="x" onclick="closeSheet('waSheet')">✕</button></h2>
+    <label class="hint">למי? שם או מספר טלפון</label>
+    <div class="inline" style="align-items:center;margin-top:4px">
+      <input id="waQ" class="search" placeholder="למשל: שירה גבאי או 050…" oninput="waSearchSoon()">
+      <button class="btn ghost" id="waPhoneBtn" style="display:none;flex:none" onclick="waPickPhone()">📇 מהטלפון</button>
+    </div>
+    <div id="waRes"></div>
+    <div id="waTo"></div>
+    <label class="hint">ההודעה</label>
+    <div class="inline" style="align-items:flex-start;margin-top:4px">
+      <button class="mic sm" id="waMic" onclick="dictate('waText','waMic')">🎙️</button>
+      <textarea id="waText" style="min-height:90px" placeholder="לחץ 🎙️ ודבר, או הקלד…"></textarea>
+    </div>
+    <a class="btn wa" style="display:block;text-align:center" href="#" onclick="waOpen(event)">💬 פתח בוואטסאפ</a>
+    <div class="hint">ההודעה נפתחת בוואטסאפ מוכנה, ואתה לוחץ שלח.</div>
   </div>
 </div>
 
@@ -449,7 +476,7 @@ async function load(){
   try{
     const d = await call('getData');
     S.items = (d.items || []).filter(i => !isNR(i) && !staleMeeting(i)); S.templates = d.templates || [];
-    render(); checkDue(); drawEmpty();
+    render(); checkDue(); drawEmpty(); loadWaQueue();
     if (OPEN_ID && S.items.some(i => i.id === OPEN_ID)) openItem(OPEN_ID);
     call('getLastReport').then(r => {
       const el = document.getElementById('report');
@@ -1033,10 +1060,12 @@ async function sendCmd(){
         const d = digits(a.phone);
         const url = 'https://wa.me/' + d + '?text=' + encodeURIComponent(a.text||'');
         const opts = (a.options||[]).filter(o => digits(o.phone) !== d).map(o =>
-          `<a class="btn ghost" target="_blank" href="https://wa.me/${digits(o.phone)}?text=${encodeURIComponent(a.text||'')}">אולי: ${esc(o.name)}</a>`).join('');
-        html += `<div class="res">💬 הודעה ל<b>${esc(a.name||'')}</b>${d?'':' (לא נמצא מספר – תבחר איש קשר)'}:
+          `<a class="wres" target="_blank" href="https://wa.me/${digits(o.phone)}?text=${encodeURIComponent(a.text||'')}">💬 ${esc(o.name)} <small>${esc(o.phone)}</small></a>`).join('');
+        WA_LAST[k] = {name: a.name||'', text: a.text||''};
+        html += `<div class="res">💬 הודעה ל<b>${esc(a.name||'')}</b>${d?` <small dir="ltr">${esc(a.phone)}</small>`:(opts?' – לא בטוח למי, בחר מהרשימה:':' (לא נמצא מספר)')}
           <p style="margin:6px 0;white-space:pre-wrap">${esc(a.text)}</p>
-          <a class="btn wa" target="_blank" href="${url}">💬 פתח בוואטסאפ ושלח</a>${opts}</div>`;
+          ${d?`<a class="btn wa" target="_blank" href="${url}">💬 פתח בוואטסאפ ושלח</a>`:''}${opts}
+          <button class="btn ghost" style="width:100%;margin-top:8px" onclick="closeSheet('cmdSheet');openWa(WA_LAST[${k}].name, WA_LAST[${k}].text)">🔍 חפש איש קשר אחר</button></div>`;
       } else if(a.type==='open'){
         html += `<button class="btn ghost" style="margin-top:10px;width:100%" onclick="closeSheet('cmdSheet');openItem('${jsq(a.id)}')">פתח את הפנייה</button>`;
       } else if(a.type==='error'){
@@ -1052,6 +1081,85 @@ async function sendCmd(){
   }finally{ go.disabled = false; }
 }
 function mergeItem(u){ const k = S.items.findIndex(i => i.id === u.id); if(k>=0) Object.assign(S.items[k], u); else S.items.unshift(u); }
+
+/* ---------- WhatsApp to ANY contact (not only people with a ticket) ---------- */
+let WA_TO = null, WA_LIST = [], WA_TIMER = null, WA_SEQ = 0, WA_QROW = null, WA_Q = [];
+const WA_LAST = [];
+function openWa(name, text, qrow){
+  WA_TO = null; WA_LIST = []; WA_QROW = qrow || null;
+  document.getElementById('waQ').value = name || '';
+  document.getElementById('waText').value = text || '';
+  document.getElementById('waRes').innerHTML = '';
+  drawWaTo();
+  document.getElementById('waPhoneBtn').style.display = (navigator.contacts && navigator.contacts.select) ? '' : 'none';
+  document.getElementById('waSheet').classList.add('open');
+  if (name) waSearch(); else setTimeout(() => document.getElementById('waQ').focus(), 250);
+}
+function waSearchSoon(){ WA_TO = null; drawWaTo(); clearTimeout(WA_TIMER); WA_TIMER = setTimeout(waSearch, 450); }
+function waTyped(){ const d = document.getElementById('waQ').value.replace(/[^0-9]/g,''); return d.length >= 9 ? d : ''; }
+async function waSearch(){
+  const q = document.getElementById('waQ').value.trim(), box = document.getElementById('waRes'), seq = ++WA_SEQ;
+  if (q.replace(/[^0-9]/g,'').length < 4 && q.replace(/[0-9\s]/g,'').length < 2) { box.innerHTML = ''; return; }
+  box.innerHTML = '<div class="spin">מחפש באנשי הקשר…</div>';
+  let res = null, err = '';
+  try { res = await call('searchContacts', q) || []; }
+  catch(e){ err = String(e.message||e).includes('UNKNOWN_FUNCTION') ? 'החיפוש בכל אנשי הקשר יעבוד אחרי עדכון המנוע (Apps Script). בינתיים אפשר להקליד מספר טלפון מלא.' : String(e.message||e); }
+  if (seq !== WA_SEQ) return;
+  WA_LIST = res || [];
+  const typed = waTyped();
+  let html = typed ? `<button class="wres" onclick="waChoose(-1)">📞 למספר שהקלדת <small>${esc(typed)}</small></button>` : '';
+  html += WA_LIST.map((r,k) => `<button class="wres" onclick="waChoose(${k})">${esc(r.name)} <small>${esc(r.phone)}</small></button>`).join('');
+  if (err) html += `<div class="hint">⚠️ ${esc(err)}</div>`;
+  else if (!WA_LIST.length && !typed) html += '<div class="hint">לא נמצא איש קשר בשם הזה. נסה שם אחר או הקלד מספר.</div>';
+  box.innerHTML = html;
+  if (WA_LIST.length === 1 && !typed) waChoose(0);
+}
+function waChoose(k){
+  WA_TO = k === -1 ? {name:'', phone: waTyped()} : WA_LIST[k];
+  document.getElementById('waRes').innerHTML = '';
+  drawWaTo();
+}
+function drawWaTo(){
+  const el = document.getElementById('waTo'); if(!el) return;
+  el.innerHTML = WA_TO ? `<div class="wato">אל: <b>${esc(WA_TO.name || WA_TO.phone)}</b> <small dir="ltr">${esc(WA_TO.phone)}</small></div>` : '';
+}
+async function waPickPhone(){
+  try{
+    const c = (await navigator.contacts.select(['name','tel'], {multiple:false}))[0];
+    if(!c || !(c.tel||[])[0]) return;
+    WA_TO = {name: (c.name||[])[0] || '', phone: c.tel[0]};
+    document.getElementById('waRes').innerHTML = ''; drawWaTo();
+  }catch(e){ toast('לא הצלחתי לפתוח את אנשי הקשר של הטלפון'); }
+}
+function waOpen(e){
+  e.preventDefault();
+  if (!WA_TO && waTyped()) WA_TO = {name:'', phone: waTyped()};
+  if (!WA_TO) { toast('בחר למי לשלוח מהרשימה'); return; }
+  const text = document.getElementById('waText').value;
+  window.open('https://wa.me/' + digits(WA_TO.phone) + '?text=' + encodeURIComponent(text), '_blank');
+  if (WA_QROW) { const r = WA_QROW; WA_QROW = null; waQDone(r, false); }
+  closeSheet('waSheet');
+}
+
+/* messages Claude prepared for you (tab "וואטסאפ לשליחה") – you press Send yourself */
+function loadWaQueue(){ call('getWaQueue').then(q => { WA_Q = q || []; drawWaQueue(); }).catch(() => {}); }
+function drawWaQueue(){
+  const el = document.getElementById('waQueue'); if(!el) return;
+  if (!WA_Q.length) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="res" style="margin:10px 12px 0"><b>💬 הודעות שמחכות לשליחה (${WA_Q.length})</b>` + WA_Q.map((m,k) => {
+    const d = digits(m.phone);
+    return `<div class="res" style="margin-top:8px">אל <b>${esc(m.name || m.phone || '?')}</b> ${d?`<small dir="ltr">${esc(m.phone)}</small>`:''}
+      <p style="margin:6px 0;white-space:pre-wrap">${esc(m.text)}</p>
+      ${d ? `<a class="btn wa" target="_blank" href="https://wa.me/${d}?text=${encodeURIComponent(m.text||'')}" onclick="setTimeout(()=>waQDone(${m.row},false),300)">💬 פתח בוואטסאפ ושלח</a>`
+          : `<button class="btn" style="width:100%" onclick="waQPick(${k})">🔍 בחר למי לשלוח</button>`}
+      <button class="btn ghost" style="width:100%;margin-top:6px" onclick="waQDone(${m.row},true)">🗑️ לא לשלוח</button></div>`;
+  }).join('') + '</div>';
+}
+function waQPick(k){ const m = WA_Q[k]; if(m) openWa(m.name, m.text, m.row); }
+function waQDone(row, cancel){
+  WA_Q = WA_Q.filter(m => m.row !== row); drawWaQueue();
+  call('markWaSent', row, !!cancel).catch(() => {});
+}
 
 /* ---------- reports ---------- */
 async function openReports(){
@@ -1094,11 +1202,16 @@ const DEMO = {
   createItem: (n,p,d,s,u) => ({row:20,id:'P-20',opened:'18/11/2026 09:00:00',name:n,phone:p,dept:d,summary:s,status:'חדש',urgency:u}),
   createEvent: (k,t,n,p,w) => ({row:9,id:'P-9',opened:'17/11/2026 09:00:00',name:n,phone:p,summary:t,status:'חדש',type:k,when:w.replace(/(\d+)-(\d+)-(\d+)T/,'$3/$2/$1 '),remind:'30'}),
   saveMeetingSummary: (id,r,n) => ({msum:'📝 סוכם להביא את רשימת הגנים עד יום חמישי.\n\nמשימות המשך:\n• לשלוח רשימה למיה', draft:'היי מיה, תודה על הפגישה. אשלח את רשימת הגנים עד חמישי.'}),
-  rescheduleEvent: (id,r,w) => ({when: w.replace(/(\d+)-(\d+)-(\d+)T/,'$3/$2/$1 ')})
+  rescheduleEvent: (id,r,w) => ({when: w.replace(/(\d+)-(\d+)-(\d+)T/,'$3/$2/$1 ')}),
+  searchContacts: (q) => [{name:'שירה גבאי',phone:'0538200956'},{name:'שירה כהן',phone:'0501112222'}].filter(c => c.name.includes(q.trim()) || c.phone.includes(q.replace(/\D/g,''))),
+  getWaQueue: () => [{row:2,name:'דוד גביזון',phone:'0505553212',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]}],
+  markWaSent: () => true
 };
 
 load();
 // shortcut: ...crm/?mic opens the voice-command screen and starts the microphone
+// shortcut: ...crm/?wa opens "WhatsApp to any contact"
+if (/[?&]wa\b/.test(location.search)) { setTimeout(() => { try { openWa(); } catch(e) {} }, 400); }
 if (/[?&]mic\b/.test(location.search)) { setTimeout(() => { try { openCmd(); toggleMic(); } catch(e) {} }, 400); }
 </script>
 </body>
