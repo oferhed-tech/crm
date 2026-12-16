@@ -3,7 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<meta name="theme-color" content="#1f4e79">
+<meta name="theme-color" content="#0c1b36">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <title>CRM פניות</title>
 <style>
   :root{
@@ -89,11 +92,11 @@
   .grp.late{color:var(--bad)}
   .card.ev{border-right-color:#7b4fc9}
   .card.ev.late{border-right-color:var(--bad)}
-  .tag.p{background:#efe7fb;color:#5a32a3}
-  .when{font-size:13px;font-weight:700;color:#5a32a3;flex:none}
+  .tag.p{background:#efe7fb;color:var(--ev)}
+  .when{font-size:13px;font-weight:700;color:var(--ev);flex:none}
   .seg{display:flex;gap:6px;margin-bottom:10px}
   .seg button{flex:1;border:1px solid var(--line);background:#fff;border-radius:10px;padding:10px;font-size:15px}
-  .seg button.on{background:#5a32a3;border-color:#5a32a3;color:#fff}
+  .seg button.on{background:var(--ev);border-color:var(--ev);color:#fff}
   label.hint{display:block;margin-top:10px}
   .two{display:flex;gap:8px}
   .two>*{flex:1}
@@ -189,6 +192,128 @@
     .sheet .box{max-width:560px;margin:0 auto}
     .card{cursor:pointer}
     .card:hover{box-shadow:0 3px 10px rgba(0,0,0,.1)}
+  }
+  /* ===== design v4: navy & gold (look only) ===== */
+  :root{
+    --bg:#f5f2eb; --card:#ffffff; --ink:#14213d; --muted:#6b7385; --line:#e7e1d4;
+    --brand:#14284b; --brand2:#24467a; --navy0:#0c1b36; --gold:#c9a24a; --gold2:#e9d397;
+    --ok:#1f8a5b; --warn:#c98a12; --bad:#c23b32; --ev:#4c3f91; --wa:#1fb65a; --chip:#eef2f8;
+    --sh1:0 1px 2px rgba(20,33,61,.06),0 4px 14px rgba(20,33,61,.06);
+    --sh2:0 2px 6px rgba(20,33,61,.08),0 10px 26px rgba(20,33,61,.10);
+  }
+  body{font-family:"Heebo",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;background:var(--bg);color:var(--ink);letter-spacing:-.005em}
+  button,input,select,textarea{font-family:inherit}
+  /* header */
+  header{background:linear-gradient(160deg,var(--navy0) 0%,#163463 70%,#1d3f73 100%);padding:14px 16px 14px;border-radius:0 0 24px 24px;box-shadow:0 6px 20px rgba(12,27,54,.28)}
+  header::after{content:"";position:absolute;left:24px;right:24px;bottom:0;height:3px;border-radius:3px;background:linear-gradient(90deg,transparent,var(--gold),var(--gold2),var(--gold),transparent);opacity:.9}
+  h1{font-size:22px;font-weight:800;letter-spacing:-.01em}
+  .iconbtn{background:rgba(255,255,255,.10);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:8px 12px;font-size:14.5px;font-weight:600}
+  .iconbtn:active{background:rgba(255,255,255,.22)}
+  .stats{gap:6px;margin-top:12px}
+  .stat{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);border-radius:14px;padding:9px 2px 8px}
+  .stat b{font-size:23px;font-weight:800;color:#fff;line-height:1.15}
+  .stat span{font-size:12px;opacity:.82}
+  .stat.red b{color:#ffb4ab}
+  .stat.on{background:rgba(233,211,151,.16);border-color:var(--gold)}
+  .stat.on b{color:var(--gold2)}
+  /* search, tabs, filters */
+  .bar{padding:14px 16px 0}
+  .search{border:1px solid transparent;border-radius:16px;background:#fff;box-shadow:var(--sh1);padding:13px 16px}
+  .search:focus,textarea:focus,input:focus,select:focus{outline:none;border-color:var(--gold);box-shadow:0 0 0 3px rgba(201,162,74,.22)}
+  .tabs{padding:12px 16px 4px;gap:7px}
+  .tab{background:#fff;border:1px solid var(--line);color:var(--ink);font-weight:600;font-size:14.5px;padding:8px 15px;box-shadow:0 1px 2px rgba(20,33,61,.04)}
+  .tab.on{background:var(--brand);border-color:var(--brand);color:#fff;box-shadow:inset 0 -3px 0 var(--gold),0 3px 10px rgba(20,40,75,.25)}
+  .filters select{background:#fff;border:1px solid var(--line);border-radius:14px;font-weight:600;color:var(--ink)}
+  .filters .cnt{font-weight:600}
+  /* cards */
+  .card{background:var(--card);border-radius:18px;box-shadow:var(--sh1);border-right:4px solid #d9dfe8;padding:14px 16px 12px}
+  .card.urgent{border-right-color:var(--bad);background:linear-gradient(270deg,#fff7f6 0,#fff 45%)}
+  .card.stale{border-right-color:var(--warn)}
+  .card.ev{border-right-color:var(--ev)}
+  .card.ev.late{border-right-color:var(--bad)}
+  .card.sel{outline:2px solid var(--gold);outline-offset:-2px}
+  .name{font-weight:800;font-size:17.5px;color:var(--ink)}
+  .age{font-size:12.5px;font-weight:500;color:var(--muted);background:#f3f1ec;border-radius:999px;padding:2px 9px}
+  .sum{color:#3a4556;font-size:15.5px}
+  .more{color:#4a5468;font-size:13.5px}
+  .todo{background:#fbf3dc;color:#5c4407;border-radius:10px;font-weight:500;border-right:3px solid var(--gold)}
+  .tag{border-radius:999px;font-weight:600;font-size:12.5px;padding:3px 10px;background:var(--chip);color:var(--brand2)}
+  .tag.r{background:#fdebe9;color:var(--bad)}
+  .tag.g{background:#e4f4ec;color:var(--ok)}
+  .tag.y{background:#fcf1d8;color:#8a5a00}
+  .tag.p{background:#eeebf9;color:var(--ev)}
+  .when{color:var(--ev);font-weight:800}
+  .grp{font-size:13px;font-weight:800;color:var(--brand2);text-transform:none;letter-spacing:.01em;margin:16px 4px 8px;display:flex;align-items:center;gap:8px}
+  .grp::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,transparent,var(--line))}
+  .grp.late{color:var(--bad)}
+  .empty{font-size:16px;font-weight:500}
+  .qa{border-top:1px solid #f0ece3;gap:7px}
+  .qa a,.qa button{min-height:46px;border-radius:13px;font-size:15px}
+  .qa .q-wa{background:#e3f7ea;color:#0f7a43}
+  .qa .q-call{background:var(--chip);color:var(--brand)}
+  .qa .q-ok{background:#e4f4ec;color:var(--ok)}
+  .qa .q-nr{background:#f3f1ec;color:var(--muted)}
+  .qa a:active,.qa button:active,.qrow button:active,.qrow a:active,.btn:active,.newgrid button:active{transform:scale(.97)}
+  /* bottom bar */
+  nav.bottom{height:72px;background:rgba(255,255,255,.94);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);border-top:1px solid var(--line);box-shadow:0 -4px 18px rgba(20,33,61,.08)}
+  nav.bottom button{color:#7a8396;font-weight:600;position:relative}
+  nav.bottom button.on{color:var(--brand);font-weight:800}
+  nav.bottom button.on::before{content:"";position:absolute;top:0;width:28px;height:3px;border-radius:0 0 3px 3px;background:var(--gold)}
+  nav.bottom .plus b{background:linear-gradient(160deg,#1d3f73,var(--navy0));border:3px solid var(--gold2);box-shadow:0 6px 16px rgba(12,27,54,.40);color:#fff}
+  #toast{background:var(--navy0);color:#fff;box-shadow:0 8px 24px rgba(12,27,54,.35);border:1px solid rgba(233,211,151,.35)}
+  #toast button{color:var(--gold2)}
+  /* detail */
+  #detail{background:var(--bg)}
+  .dhead{background:linear-gradient(160deg,var(--navy0),#1a3a6c);box-shadow:0 4px 16px rgba(12,27,54,.25);border-bottom:3px solid var(--gold)}
+  .dhead h2{font-weight:800}
+  .hero{border-radius:20px;box-shadow:var(--sh1);position:relative;overflow:hidden;padding:18px 16px 16px}
+  .hero::before{content:"";position:absolute;top:0;right:0;left:0;height:4px;background:linear-gradient(90deg,var(--gold),var(--gold2))}
+  .hero .who{font-size:24px;font-weight:800;color:var(--ink)}
+  .block h3{color:var(--brand2);font-weight:700;font-size:13.5px}
+  .block.todo p{background:#fbf3dc;color:#4d3900;border-right:3px solid var(--gold)}
+  .block.last p{background:#f3f5f9}
+  .sec{border-radius:18px;box-shadow:var(--sh1);padding:14px 16px}
+  .sec h3{color:var(--brand2);font-weight:700}
+  details.sec summary{color:var(--brand);font-weight:800}
+  details.sec summary::after{color:var(--gold)}
+  .msum{background:#f2f0fa;border-right:3px solid var(--ev)}
+  .btn{background:linear-gradient(160deg,#24467a,var(--brand));border-radius:14px;font-weight:700;box-shadow:0 3px 10px rgba(20,40,75,.18)}
+  .btn.ok{background:var(--ok)}
+  .btn.warn{background:var(--warn)}
+  .btn.wa{background:linear-gradient(160deg,#25cc66,#159a4b);box-shadow:0 4px 14px rgba(21,154,75,.28)}
+  .btn.ghost{background:#fff;color:var(--brand);border:1px solid var(--line);box-shadow:none}
+  .qrow{gap:8px}
+  .qrow button,.qrow a{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 1px 3px rgba(20,33,61,.05);color:var(--ink)}
+  .qrow .okb{background:#e8f6ee;border-color:#c6e8d4;color:var(--ok)}
+  .qrow .badb{background:#fdeeec;border-color:#f5cdc8;color:var(--bad)}
+  .nrb{border-radius:14px;background:#f6f4ef;border:1px dashed #d4cdbf;color:var(--muted)}
+  .prow{border-radius:14px;border-color:var(--line)}
+  .prow.cur{background:#f8f1dd;border-color:var(--gold2)}
+  .tpl{background:#fff;border-color:var(--line);color:var(--brand);font-weight:600}
+  textarea,input,select{background:#fff;border:1px solid #ddd6c8;border-radius:12px}
+  .mic{background:radial-gradient(circle at 35% 30%,#e0574d,var(--bad));box-shadow:0 4px 12px rgba(194,59,50,.35)}
+  .hint{color:var(--muted)}
+  label.hint{font-weight:600;color:#4a5468;font-size:13px}
+  /* bottom sheets */
+  .sheet{background:rgba(12,27,54,.45)}
+  .sheet .box{border-radius:24px 24px 0 0;padding:10px 16px 26px;box-shadow:0 -8px 30px rgba(12,27,54,.25)}
+  .sheet .box::before{content:"";display:block;width:42px;height:5px;border-radius:5px;background:#d6cfbf;margin:2px auto 12px}
+  .sheet h2{font-weight:800;font-size:19px;color:var(--ink)}
+  .sheet .x{background:#fff;border:1px solid var(--line);border-radius:12px;color:var(--muted)}
+  .newgrid button{border-radius:18px;border:1px solid var(--line);box-shadow:var(--sh1);font-weight:700;color:var(--ink);padding:14px 14px}
+  .newgrid button b{width:50px;height:50px;flex:none;border-radius:15px;background:linear-gradient(160deg,#fbf5e4,#f1e5c2);display:flex;align-items:center;justify-content:center;font-size:25px}
+  .seg button{border-radius:12px;border:1px solid var(--line);font-weight:700}
+  .seg button.on{background:var(--ev);border-color:var(--ev)}
+  .reply,.res{border-radius:16px;box-shadow:var(--sh1)}
+  .ex{background:#fff;border-color:var(--line);color:var(--brand);font-weight:500}
+  .wres{border-radius:14px;border-color:var(--line)}
+  .wato{background:#e9f8ef;border-color:#c3e8d2;border-radius:14px}
+  #waQueue .res{border:1px solid #c3e8d2;border-right:4px solid var(--wa)}
+  #report{background:#fbf3dc;border:1px solid var(--gold2);border-radius:14px}
+  .chk input{accent-color:var(--bad)}
+  @media (min-width: 700px){
+    html{background:#e6e0d3}
+    body{box-shadow:0 0 40px rgba(12,27,54,.15)}
   }
 </style>
 </head>
@@ -324,7 +449,7 @@
     </div>
     <label class="hint">הערות</label>
     <textarea id="evNotes" style="min-height:70px" placeholder="פרטים, כתובת, מה להכין…"></textarea>
-    <button class="btn" style="width:100%;margin-top:12px;background:#5a32a3" id="evGo" onclick="saveEvent()">שמור ונכנס ליומן</button>
+    <button class="btn" style="width:100%;margin-top:12px;background:var(--ev)" id="evGo" onclick="saveEvent()">שמור ונכנס ליומן</button>
     <div class="hint">נוצרת פנייה, ונוסף אירוע ליומן Google עם התראה בטלפון.</div>
   </div>
 </div>
@@ -538,7 +663,7 @@ function render(){
 
   const el = document.getElementById('list');
   if(S.tab==='agenda'){ renderAgenda(el, list); return; }
-  if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:#c9372c" onclick="openEliTask()">➕ משימה חדשה מאלי</button>' + (list.length ? list.slice(0,200).map(ticketCard).join('') : '<div class="empty">אין משימות פתוחות מאלי</div>'); return; }
+  if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--bad)" onclick="openEliTask()">➕ משימה חדשה מאלי</button>' + (list.length ? list.slice(0,200).map(ticketCard).join('') : '<div class="empty">אין משימות פתוחות מאלי</div>'); return; }
   if(!list.length){ el.innerHTML = '<div class="empty">אין פניות להצגה 🎉</div>'; return; }
   el.innerHTML = list.slice(0,200).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('');
 }
@@ -622,7 +747,7 @@ function evCard(i){
     <div class="row1"><div class="name">${i.type==='תזכורת'?'⏰':'🤝'} ${esc(evTitle(i))}</div><div class="when">${esc(whenText(i))}</div></div>
     ${i.name?`<div class="sum">עם ${esc(i.name)}</div>`:''}
     <div class="tags"><span class="tag p">${esc(i.type)}</span>${isLate(i)&&!needsSummary(i)?'<span class="tag r">עבר המועד</span>':''}${i.msum?'<span class="tag g">📝 יש סיכום</span>':''}</div>
-    ${needsSummary(i)?`<button class="btn" style="width:100%;margin-top:8px;background:#c9372c" onclick="event.stopPropagation();openItem('${jsq(i.id)}',true)">🎙️ הפגישה הסתיימה – הקלט סיכום</button>`:''}</div>`;
+    ${needsSummary(i)?`<button class="btn" style="width:100%;margin-top:8px;background:var(--bad)" onclick="event.stopPropagation();openItem('${jsq(i.id)}',true)">🎙️ הפגישה הסתיימה – הקלט סיכום</button>`:''}</div>`;
 }
 function renderAgenda(el, list){
   list.sort((a,b) => (whenOf(a)||0) - (whenOf(b)||0));
@@ -634,7 +759,7 @@ function renderAgenda(el, list){
     ['מחר', i => whenOf(i) >= t1 && whenOf(i) < t2],
     ['בהמשך', i => whenOf(i) >= t2 || !whenOf(i)]
   ];
-  let html = '<button class="btn" style="width:100%;margin:4px 0 6px;background:#5a32a3" onclick="openNewEvent()">➕ פגישה או תזכורת חדשה</button>';
+  let html = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--ev)" onclick="openNewEvent()">➕ פגישה או תזכורת חדשה</button>';
   groups.forEach(g => {
     const part = list.filter(g[1]);
     if(part.length) html += `<div class="grp ${g[2]||''}">${g[0]} (${part.length})</div>` + part.map(evCard).join('');
@@ -833,15 +958,15 @@ function evSections(i){
     .map(o => `<option value="${o[0]}" ${o[0]===r?'selected':''}>${o[1]}</option>`).join('');
   return `<div class="sec">
       <h3>📅 מועד ${isLate(i)?'<span class="tag r">עבר</span>':''}</h3>
-      <p style="font-weight:700;color:#5a32a3">${esc(i.when)} · ${esc(whenText(i))}</p>
+      <p style="font-weight:700;color:var(--ev)">${esc(i.when)} · ${esc(whenText(i))}</p>
       <div class="two" style="margin-top:8px"><input id="evWhen" type="datetime-local" value="${toLocalInput(whenOf(i))}"><select id="evRem2" style="flex:.8">${opts}</select></div>
       <button class="btn ghost" style="width:100%;margin-top:8px" onclick="reschedule()">🔁 עדכן מועד ותזכורת</button>
     </div>
-    <div class="sec" id="sumSec" style="${needsSummary(i)?'border:2px solid #c9372c':''}">
+    <div class="sec" id="sumSec" style="${needsSummary(i)?'border:2px solid var(--bad)':''}">
       <h3>📝 סיכום ${i.type==='תזכורת'?'':'פגישה'} ${needsSummary(i)?'<span class="tag r">הפגישה הסתיימה – חסר סיכום</span>':''}</h3>
       ${i.msum?`<div class="msum">${esc(i.msum)}</div>`:''}
       ${i.type==='פגישה'?`<div class="rec" style="margin:8px 0 12px">
-        <button class="btn" style="width:100%;background:#c9372c" onclick="pickRecording('recCap')">🎙️ הקלט פרוטוקול (רשמקול)</button>
+        <button class="btn" style="width:100%;background:var(--bad)" onclick="pickRecording('recCap')">🎙️ הקלט פרוטוקול (רשמקול)</button>
         <button class="btn ghost" style="width:100%;margin-top:6px" onclick="pickRecording('recFile')">📎 העלה הקלטה קיימת</button>
         <input type="file" id="recCap" accept="audio/*" capture style="display:none" onchange="uploadRecording(this)">
         <input type="file" id="recFile" accept="audio/*,.m4a,.mp3,.wav,.ogg,.aac,.amr,.3gp" style="display:none" onchange="uploadRecording(this)">
@@ -857,7 +982,7 @@ function evSections(i){
         <button class="mic sm" id="todoMic" onclick="dictate('sumTodo','todoMic')">🎙️</button>
         <textarea id="sumTodo" style="min-height:80px" placeholder="למשל: לשלוח רשימת גנים למיה עד חמישי"></textarea>
       </div>
-      <button class="btn" style="width:100%;margin-top:10px;background:#5a32a3" id="sumGo" onclick="summarize()">✨ שמור וסכם עם Claude</button>
+      <button class="btn" style="width:100%;margin-top:10px;background:var(--ev)" id="sumGo" onclick="summarize()">✨ שמור וסכם עם Claude</button>
       <div class="hint">Claude מסדר סיכום, החלטות ומשימות המשך, ומכין הודעת סיכום לשליחה בוואטסאפ. ${i.msum?'מה שתוסיף עכשיו יצטרף לסיכום הקיים.':''}</div>
     </div>`;
 }
