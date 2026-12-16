@@ -421,6 +421,9 @@
       <span class="ex" onclick="ex(this)">מה נכנס היום?</span>
       <span class="ex" onclick="ex(this)">תכתוב לדוד גביזון שהאולם פנוי ביום חמישי</span>
       <span class="ex" onclick="ex(this)">תסמן את הפנייה של יסמין כטופל</span>
+      <span class="ex" onclick="ex(this)">תתקשר למשה כהן</span>
+      <span class="ex" onclick="ex(this)">תנווט לעיריית בת ים</span>
+      <span class="ex" onclick="ex(this)">תכתוב מייל לדוד שהבקשה שלו אושרה</span>
       <span class="ex" onclick="ex(this)">תפתח פנייה חדשה: משה כהן, בור בכביש ברחוב הרצל</span>
       <span class="ex" onclick="ex(this)">תקבע לי פגישה עם משה כהן מחר ב-10 על תקציב ההסעות</span>
       <span class="ex" onclick="ex(this)">תזכיר לי ביום ראשון ב-9 להתקשר לאילנה</span>
@@ -1275,8 +1278,31 @@ async function sendCmd(){
         WA_LAST[k] = {name: a.name||'', text: a.text||''};
         html += `<div class="res">💬 הודעה ל<b>${esc(a.name||'')}</b>${d?` <small dir="ltr">${esc(a.phone)}</small>`:(opts?' – לא בטוח למי, בחר מהרשימה:':' (לא נמצא מספר)')}
           <p style="margin:6px 0;white-space:pre-wrap">${esc(a.text)}</p>
-          ${d?`<a class="btn wa" target="_blank" href="${url}">💬 פתח בוואטסאפ ושלח</a>`:''}${opts}
+          ${d?`<a class="btn wa auto" target="_blank" href="${url}">💬 פתח בוואטסאפ ושלח</a>`:''}${opts}
           <button class="btn ghost" style="width:100%;margin-top:8px" onclick="closeSheet('cmdSheet');openWa(WA_LAST[${k}].name, WA_LAST[${k}].text)">🔍 חפש איש קשר אחר</button></div>`;
+      } else if(a.type==='call'){
+        const d = digits(a.phone), url = d ? 'tel:+' + d : '';
+        const opts = (a.options||[]).filter(o => digits(o.phone) !== d).map(o =>
+          `<a class="wres" href="tel:+${digits(o.phone)}">📞 ${esc(o.name)} <small>${esc(o.phone)}</small></a>`).join('');
+        waCount++;
+        if(d && !opts) autoWa = url;
+        html += `<div class="res">📞 שיחה ל<b>${esc(a.name||'')}</b>${d?` <small dir="ltr">${esc(a.phone)}</small>`:(opts?' – לא בטוח למי, בחר מהרשימה:':' (לא נמצא מספר)')}
+          ${d?`<a class="btn wa auto" style="margin-top:8px" href="${url}">📞 חייג</a>`:''}${opts}</div>`;
+      } else if(a.type==='navigate'){
+        const q = encodeURIComponent(a.destination||'');
+        const waze = 'https://waze.com/ul?q=' + q + '&navigate=yes';
+        const gmaps = IS_ANDROID ? 'google.navigation:q=' + q : 'https://www.google.com/maps/dir/?api=1&destination=' + q;
+        waCount++; autoWa = IS_ANDROID ? 'waze://?q=' + q + '&navigate=yes' : waze;   // app scheme: never replaces the CRM page
+        html += `<div class="res">🗺️ ניווט אל <b>${esc(a.destination)}</b>
+          <a class="btn wa auto" style="margin-top:8px" target="_blank" href="${waze}">🚗 נווט ב-Waze</a>
+          <a class="btn ghost" style="width:100%;margin-top:6px" target="_blank" href="${gmaps}">🗺️ נווט ב-Google Maps</a></div>`;
+      } else if(a.type==='email'){
+        const url = 'mailto:' + String(a.to||'').replace(/[^\w.@+-]/g,'') + '?subject=' + encodeURIComponent(a.subject||'') + '&body=' + encodeURIComponent(a.text||'');
+        waCount++;
+        if(a.to) autoWa = url;
+        html += `<div class="res">✉️ מייל ל<b>${esc(a.name||a.to||'')}</b>${a.to?` <small dir="ltr">${esc(a.to)}</small>`:' (לא נמצאה כתובת מייל – תבחר נמען באפליקציית המייל)'}
+          ${a.subject?`<p style="margin:6px 0"><b>${esc(a.subject)}</b></p>`:''}<p style="margin:6px 0;white-space:pre-wrap">${esc(a.text)}</p>
+          <a class="btn wa auto" href="${url}">✉️ פתח במייל ושלח</a></div>`;
       } else if(a.type==='open'){
         html += `<button class="btn ghost" style="margin-top:10px;width:100%" onclick="closeSheet('cmdSheet');openItem('${jsq(a.id)}')">פתח את הפנייה</button>`;
       } else if(a.type==='error'){
@@ -1284,7 +1310,7 @@ async function sendCmd(){
       }
     });
     out.innerHTML = html || '<div class="reply">לא הבנתי, נסה שוב במילים אחרות.</div>';
-    if(autoWa && waCount === 1) { autoOpenWa(autoWa); } else { say(r.reply); }
+    if(autoWa && waCount === 1) { autoOpenApp(autoWa); } else { say(r.reply); }
     render(); if(S.cur) { S.cur = S.items.find(i=>i.id===S.cur.id) || S.cur; drawDetail(); }
   }catch(e){
     const m = String(e.message||e);
@@ -1298,18 +1324,18 @@ function waUrl(d, text){
   if(!d) return IS_ANDROID ? 'whatsapp://send?text=' + t : 'https://wa.me/?text=' + t;   // no number → WhatsApp asks whom to send to
   return IS_ANDROID ? 'whatsapp://send?phone=' + d + '&text=' + t : 'https://wa.me/' + d + '?text=' + t;
 }
-// try to jump into WhatsApp by itself; if the phone blocks it, the big green button stays on screen
-function autoOpenWa(url){
+// try to jump into WhatsApp / dialer / Waze / mail by itself; if the phone blocks it, the big button stays on screen
+function autoOpenApp(url){
   let left = false;
   const onHide = () => { if(document.hidden) left = true; };
   document.addEventListener('visibilitychange', onHide);
-  try { IS_ANDROID ? (location.href = url) : window.open(url, '_blank'); } catch(e){}
+  try { (IS_ANDROID || !/^https?:/.test(url)) ? (location.href = url) : window.open(url, '_blank'); } catch(e){}
   setTimeout(() => {
     document.removeEventListener('visibilitychange', onHide);
     if(!left){
-      const b = document.querySelector('#cmdOut .btn.wa');
-      if(b){ b.textContent = '💬 לחץ כאן – פתח בוואטסאפ ושלח'; b.scrollIntoView({behavior:'smooth', block:'center'}); }
-      say('ההודעה מוכנה, לחץ על הכפתור הירוק');
+      const b = document.querySelector('#cmdOut .btn.auto');
+      if(b){ b.textContent = '👉 ' + b.textContent.replace(/^👉 /,''); b.scrollIntoView({behavior:'smooth', block:'center'}); }
+      say('מוכן, לחץ על הכפתור הירוק');
     }
   }, 1500);
 }
