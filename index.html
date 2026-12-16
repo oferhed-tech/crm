@@ -861,8 +861,7 @@ function phoneOf(i){
   return m ? m[1] : '';
 }
 function waLink(i, text){
-  const d = digits(phoneOf(i));
-  return 'https://wa.me/' + d + '?text=' + encodeURIComponent(text || '');
+  return waUrl(digits(phoneOf(i)), text);
 }
 
 function drawDetail(){
@@ -1212,7 +1211,7 @@ async function sendWa(e){
   e.preventDefault();
   const i = S.cur, text = document.getElementById('draft').value;
   const url = waLink(i, text);
-  window.open(url, '_blank');
+  IS_ANDROID ? (location.href = url) : window.open(url, '_blank');
   // שומר את הטיוטה ומתעד – בלי לסגור את הפנייה
   call('updateItem', i.id, i.row, text!==i.draft?{draft:text}:{}, 'נפתח וואטסאפ עם תשובה').then(u => { if(u) Object.assign(i,u); }).catch(()=>{});
 }
@@ -1255,7 +1254,7 @@ async function sendCmd(){
   go.disabled = true; out.innerHTML = '<div class="spin">חושב…</div>';
   try{
     const r = await call('runCommand', text, CMD_ID);
-    let html = r.reply ? `<div class="reply">${esc(r.reply)}</div>` : '';
+    let html = r.reply ? `<div class="reply">${esc(r.reply)}</div>` : '', autoWa = null, waCount = 0;
     (r.done||[]).forEach((a,k) => {
       if(a.type==='update' && a.item){
         mergeItem(a.item);
@@ -1268,9 +1267,11 @@ async function sendCmd(){
           <button class="btn ghost" onclick="closeSheet('cmdSheet');openItem('${jsq(a.item.id)}')">פתח פנייה</button></div>`;
       } else if(a.type==='whatsapp'){
         const d = digits(a.phone);
-        const url = 'https://wa.me/' + d + '?text=' + encodeURIComponent(a.text||'');
+        const url = waUrl(d, a.text);
         const opts = (a.options||[]).filter(o => digits(o.phone) !== d).map(o =>
-          `<a class="wres" target="_blank" href="https://wa.me/${digits(o.phone)}?text=${encodeURIComponent(a.text||'')}">💬 ${esc(o.name)} <small>${esc(o.phone)}</small></a>`).join('');
+          `<a class="wres" target="_blank" href="${waUrl(digits(o.phone), a.text)}">💬 ${esc(o.name)} <small>${esc(o.phone)}</small></a>`).join('');
+        waCount++;
+        if(d && !opts) autoWa = url;   // one clear recipient → open WhatsApp by itself
         WA_LAST[k] = {name: a.name||'', text: a.text||''};
         html += `<div class="res">💬 הודעה ל<b>${esc(a.name||'')}</b>${d?` <small dir="ltr">${esc(a.phone)}</small>`:(opts?' – לא בטוח למי, בחר מהרשימה:':' (לא נמצא מספר)')}
           <p style="margin:6px 0;white-space:pre-wrap">${esc(a.text)}</p>
@@ -1283,12 +1284,34 @@ async function sendCmd(){
       }
     });
     out.innerHTML = html || '<div class="reply">לא הבנתי, נסה שוב במילים אחרות.</div>';
-    say(r.reply);
+    if(autoWa && waCount === 1) { autoOpenWa(autoWa); } else { say(r.reply); }
     render(); if(S.cur) { S.cur = S.items.find(i=>i.id===S.cur.id) || S.cur; drawDetail(); }
   }catch(e){
     const m = String(e.message||e);
-    out.innerHTML = `<div class="reply">⚠️ ${m.includes('NO_KEY') ? 'חסר מפתח API – צריך להוסיף ANTHROPIC_API_KEY בהגדרות הסקריפט.' : esc(m)}</div>`;
+    out.innerHTML = `<div class="reply">⚠️ ${m.includes('NO_KEY') ? 'חסר מפתח Gemini בהגדרות הסקריפט.' : esc(m)}</div>`;
   }finally{ go.disabled = false; }
+}
+/* open WhatsApp straight in the app (Android), wa.me elsewhere */
+const IS_ANDROID = /Android/i.test(navigator.userAgent);
+function waUrl(d, text){
+  const t = encodeURIComponent(text || '');
+  if(!d) return IS_ANDROID ? 'whatsapp://send?text=' + t : 'https://wa.me/?text=' + t;   // no number → WhatsApp asks whom to send to
+  return IS_ANDROID ? 'whatsapp://send?phone=' + d + '&text=' + t : 'https://wa.me/' + d + '?text=' + t;
+}
+// try to jump into WhatsApp by itself; if the phone blocks it, the big green button stays on screen
+function autoOpenWa(url){
+  let left = false;
+  const onHide = () => { if(document.hidden) left = true; };
+  document.addEventListener('visibilitychange', onHide);
+  try { IS_ANDROID ? (location.href = url) : window.open(url, '_blank'); } catch(e){}
+  setTimeout(() => {
+    document.removeEventListener('visibilitychange', onHide);
+    if(!left){
+      const b = document.querySelector('#cmdOut .btn.wa');
+      if(b){ b.textContent = '💬 לחץ כאן – פתח בוואטסאפ ושלח'; b.scrollIntoView({behavior:'smooth', block:'center'}); }
+      say('ההודעה מוכנה, לחץ על הכפתור הירוק');
+    }
+  }, 1500);
 }
 function mergeItem(u){ const k = S.items.findIndex(i => i.id === u.id); if(k>=0) Object.assign(S.items[k], u); else S.items.unshift(u); }
 
@@ -1346,7 +1369,7 @@ function waOpen(e){
   if (!WA_TO && waTyped()) WA_TO = {name:'', phone: waTyped()};
   if (!WA_TO) { toast('בחר למי לשלוח מהרשימה'); return; }
   const text = document.getElementById('waText').value;
-  window.open('https://wa.me/' + digits(WA_TO.phone) + '?text=' + encodeURIComponent(text), '_blank');
+  const u = waUrl(digits(WA_TO.phone), text); IS_ANDROID ? (location.href = u) : window.open(u, '_blank');
   if (WA_QROW) { const r = WA_QROW; WA_QROW = null; waQDone(r, false); }
   closeSheet('waSheet');
 }
@@ -1360,7 +1383,7 @@ function drawWaQueue(){
     const d = digits(m.phone);
     return `<div class="res" style="margin-top:8px">אל <b>${esc(m.name || m.phone || '?')}</b> ${d?`<small dir="ltr">${esc(m.phone)}</small>`:''}
       <p style="margin:6px 0;white-space:pre-wrap">${esc(m.text)}</p>
-      ${d ? `<a class="btn wa" target="_blank" href="https://wa.me/${d}?text=${encodeURIComponent(m.text||'')}" onclick="setTimeout(()=>waQDone(${m.row},false),300)">💬 פתח בוואטסאפ ושלח</a>`
+      ${d ? `<a class="btn wa" target="_blank" href="${waUrl(d, m.text)}" onclick="setTimeout(()=>waQDone(${m.row},false),300)">💬 פתח בוואטסאפ ושלח</a>`
           : `<button class="btn" style="width:100%" onclick="waQPick(${k})">🔍 בחר למי לשלוח</button>`}
       <button class="btn ghost" style="width:100%;margin-top:6px" onclick="waQDone(${m.row},true)">🗑️ לא לשלוח</button></div>`;
   }).join('') + '</div>';
