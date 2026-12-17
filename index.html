@@ -511,7 +511,7 @@ async function call(fn, ...args){
   if (!CFG.api || !CFG.k) { showSetup(); throw new Error('NOT_SET_UP'); }
   // Retry reads only. Retrying a write could create a duplicate ticket/message.
   const attempts = READ_ONLY_CALLS.has(fn) ? 3 : 1;
-  const timeoutMs = /^(audio|runCommand|summarize)/.test(fn) ? 120000 : (fn === 'getData' ? 30000 : 20000);
+  const timeoutMs = /^(audio|runCommand|summarize)/.test(fn) ? 120000 : (fn === 'getData' ? 90000 : 30000);
   let lastError;
   for (let attempt = 0; attempt < attempts; attempt++){
     const ctl = new AbortController();
@@ -535,7 +535,7 @@ async function call(fn, ...args){
       return j.result;
     }catch(e){
       lastError = e && e.name === 'AbortError' ? new Error('השרת לא ענה בזמן – נסה שוב') : e;
-      if (attempt + 1 >= attempts || /UNAUTHORIZED|NOT_SET_UP/.test(String(lastError.message || lastError))) break;
+      if (attempt + 1 >= attempts || (e && e.name === 'AbortError') || /UNAUTHORIZED|NOT_SET_UP/.test(String(lastError.message || lastError))) break;
       await sleepMs(600 * (attempt + 1));
     }finally{ clearTimeout(timer); }
   }
@@ -645,11 +645,6 @@ function toast(t, actLabel, actFn, ms){
 /* ---------- load & render ---------- */
 async function load(){
   document.getElementById('list').innerHTML = '<div class="spin">טוען…</div>';
-  loadWaQueue();
-  call('getLastReport').then(r => {
-    const el = document.getElementById('report');
-    if(r && r.text){ el.style.display='block'; el.innerHTML = '🤖 <b>דוח העוזר האחרון</b> (' + esc(r.date) + '): ' + esc(r.text); }
-  }).catch(()=>{});
   try{
     const d = await call('getData');
     if (d.cfg) {
@@ -660,6 +655,13 @@ async function load(){
     S.items = (d.items || []).filter(i => !isNR(i) && !staleMeeting(i)); S.templates = d.templates || [];
     render(); checkDue(); drawEmpty();
     if (OPEN_ID && S.items.some(i => i.id === OPEN_ID)) openItem(OPEN_ID);
+    setTimeout(() => {
+      loadWaQueue();
+      call('getLastReport').then(r => {
+        const el = document.getElementById('report');
+        if(r && r.text){ el.style.display='block'; el.innerHTML = '🤖 <b>דוח העוזר האחרון</b> (' + esc(r.date) + '): ' + esc(r.text); }
+      }).catch(()=>{});
+    }, 300);
   }catch(e){
     document.getElementById('list').innerHTML = '<div class="empty">שגיאה בטעינה: ' + esc(e.message||e) + '</div>';
   }
