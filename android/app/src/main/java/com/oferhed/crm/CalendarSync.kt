@@ -85,15 +85,20 @@ object CalendarSync {
                     val begin = cur.getLong(1)
                     val key = "${cur.getLong(0)}@$begin"
                     if (key in sent) continue
+                    val location = cur.getString(3) ?: ""
+                    val eventId = Net.eventId("meeting", key, title, location)
                     val body = JSONObject()
                         .put("kind", "meeting")
                         .put("title", title)
                         .put("date", dFmt.format(Date(begin)))
                         .put("time", tFmt.format(Date(begin)))
-                        .put("location", cur.getString(3) ?: "")
+                        .put("location", location)
+                        .put("calendarEventId", cur.getLong(0))
+                        .put("startsAt", begin)
                         .toString()
-                    Net.postJson(intake, body)
-                    sent.add(key)
+                    // Mark as sent only after the event is persisted in the outbox.
+                    // If queueing fails, the next sync will try again.
+                    if (Net.postJson(c, intake, body, eventId)) sent.add(key)
                 }
             }
             prefs.edit().putStringSet("calSent", sent).putLong("calLast", now).apply()

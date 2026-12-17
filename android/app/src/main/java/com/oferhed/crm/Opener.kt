@@ -6,36 +6,53 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 
-/** Opens WhatsApp / dialer / Waze / mail straight away - no "open in app?" question. */
+/**
+ * Opens only the small set of destinations the CRM legitimately needs.
+ * Push commands and WebView bridge calls must never be able to launch arbitrary
+ * Android intents (intent:, file:, content:, javascript:, ...).
+ */
 object Opener {
+    private val allowedSchemes = setOf("whatsapp", "tel", "mailto", "sms", "smsto", "waze", "google.navigation", "geo")
+    private val allowedHttpsHosts = setOf(
+        "wa.me", "api.whatsapp.com", "chat.whatsapp.com",
+        "waze.com", "www.waze.com",
+        "google.com", "www.google.com", "maps.google.com"
+    )
 
-    /** true for links that belong to another app, not to the CRM screen */
-    fun isExternal(url: String): Boolean {
-        val u = url.lowercase()
-        if (!u.startsWith("http")) return !u.startsWith("about:") && !u.startsWith("data:") && !u.startsWith("blob:") && !u.startsWith("javascript:")
-        return u.contains("://wa.me/") || u.contains("api.whatsapp.com") || u.contains("waze.com/ul") ||
-            u.contains("google.com/maps") || u.contains("maps.google.")
+    fun isAllowed(raw: String): Boolean {
+        val uri = try { Uri.parse(raw.trim()) } catch (_: Exception) { return false }
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme in allowedSchemes) return true
+        if (scheme != "https") return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host !in allowedHttpsHosts) return false
+        // google.com is allowed only for Maps links, not arbitrary Google pages.
+        if ((host == "google.com" || host == "www.google.com") && !(uri.path ?: "").startsWith("/maps")) return false
+        return true
     }
 
+    /** true for allowlisted links that belong to another app, not to the CRM screen */
+    fun isExternal(url: String): Boolean = isAllowed(url)
+
     fun open(c: Context, url: String): Boolean {
+        val target = url.trim()
+        if (!isAllowed(target)) return false
         return try {
-            val intent = if (url.startsWith("intent:")) {
-                Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-            } else {
-                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                // Do not let a crafted link grant access to our content providers.
+                removeFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             c.startActivity(intent)
             true
-        } catch (e: ActivityNotFoundException) {
-            // waze not installed -> fall back to the web address, which opens Google Maps / browser
-            if (url.startsWith("waze://")) {
-                val q = Uri.parse(url).getQueryParameter("q") ?: ""
-                return open(c, "google.navigation:q=" + Uri.encode(q))
+        } catch (_: ActivityNotFoundException) {
+            if (target.startsWith("waze://")) {
+                val q = Uri.parse(target).getQueryParameter("q") ?: ""
+                if (q.isNotBlank()) return open(c, "google.navigation:q=" + Uri.encode(q))
             }
             Toast.makeText(c, "אין אפליקציה שיכולה לפתוח את זה", Toast.LENGTH_SHORT).show()
             false
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             false
         }
     }

@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.net.Uri
 import android.os.IBinder
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -40,6 +41,7 @@ class PushService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Net.flush(this)
         startAsForeground()
         if (!running) {
             running = true
@@ -80,7 +82,7 @@ class PushService : Service() {
             val topic = Config.topic(this)
             if (topic.isBlank()) { sleep(30000); continue }
             try {
-                val con = URL("${Config.PUSH_SERVER}/$topic/json?since=$since").openConnection() as HttpURLConnection
+                val con = URL("${Config.PUSH_SERVER}/${Uri.encode(topic)}/json?since=${Uri.encode(since)}").openConnection() as HttpURLConnection
                 con.connectTimeout = 20000
                 con.readTimeout = 90000 // ntfy sends a keepalive every 45 s
                 BufferedReader(InputStreamReader(con.inputStream, Charsets.UTF_8)).use { r ->
@@ -92,7 +94,7 @@ class PushService : Service() {
                         if (j.optString("event") != "message") continue
                         since = j.optString("id", since)
                         val msg = j.optString("message").trim()
-                        if (msg.isNotEmpty()) Opener.open(applicationContext, msg)
+                        if (msg.isNotEmpty() && Opener.isAllowed(msg)) Opener.open(applicationContext, msg)
                     }
                 }
                 con.disconnect()

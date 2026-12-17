@@ -50,8 +50,15 @@ class CallReceiver : BroadcastReceiver() {
         val intake = Config.intake(c)
         if (intake.isBlank()) return
         val name = contactName(c, num) ?: num
-        val body = JSONObject().put("sender", name).put("text", "📞 שיחה שלא נענתה $num").toString()
-        Net.postJson(intake, body)
+        val now = System.currentTimeMillis()
+        val eventId = Net.eventId("missed-call", num, (now / 60_000L).toString())
+        val body = JSONObject()
+            .put("sender", name)
+            .put("text", "📞 שיחה שלא נענתה $num")
+            .put("source", "missed-call")
+            .put("receivedAt", now)
+            .toString()
+        Net.postJson(c, intake, body, eventId)
     }
 
     private fun contactName(c: Context, num: String): String? {
