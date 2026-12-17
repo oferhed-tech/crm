@@ -2,7 +2,9 @@
 <html lang="he" dir="rtl">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; media-src blob:; connect-src https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="theme-color" content="#0c1b36">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon-192.png">
@@ -344,9 +346,9 @@
 
 <div id="waQueue"></div>
 <div id="report"></div>
-<div class="bar"><input class="search" id="q" placeholder="🔍 חיפוש שם, טלפון או נושא…" oninput="render()"></div>
+<div class="bar"><input class="search" id="q" placeholder="🔍 חיפוש שם, טלפון או נושא…" oninput="renderSoon()"></div>
 <div class="tabs" id="tabs"></div>
-<div class="filters"><select id="deptSel" onchange="S.dept=this.value;render()"></select><span class="cnt" id="cnt"></span></div>
+<div class="filters"><select id="deptSel" onchange="S.dept=this.value;S.limit=80;render()"></select><span class="cnt" id="cnt"></span></div>
 <div id="list"><div class="spin">טוען…</div></div>
 
 <div id="detail"></div>
@@ -395,7 +397,7 @@
     <h2>💬 וואטסאפ לאיש קשר <button class="x" onclick="closeSheet('waSheet')">✕</button></h2>
     <label class="hint">למי? שם או מספר טלפון</label>
     <div class="inline" style="align-items:center;margin-top:4px">
-      <input id="waQ" class="search" placeholder="למשל: שירה גבאי או 050…" oninput="waSearchSoon()">
+      <input id="waQ" class="search" placeholder="למשל: ישראל ישראלי או 050…" oninput="waSearchSoon()">
       <button class="btn ghost" id="waPhoneBtn" style="display:none;flex:none" onclick="waPickPhone()">📇 מהטלפון</button>
     </div>
     <div id="waRes"></div>
@@ -415,17 +417,17 @@
     <h2>🎤 מה לעשות? <button class="x" onclick="closeSheet('cmdSheet')">✕</button></h2>
     <div class="inline" style="align-items:center">
       <button class="mic" id="micBtn" onclick="toggleMic()">🎤</button>
-      <textarea id="cmd" style="min-height:70px" placeholder="דבר או כתוב… למשל: תסמן את הפנייה של יסמין כטופל"></textarea>
+      <textarea id="cmd" style="min-height:70px" placeholder="דבר או כתוב… למשל: תסמן את הפנייה של רונית כטופל"></textarea>
     </div>
     <div class="hint" id="micHint">לחץ על המיקרופון ודבר. אם הוא לא עובד – לחץ בתיבה והשתמש במיקרופון של המקלדת.</div>
     <button class="btn" style="width:100%;margin-top:6px" id="cmdGo" onclick="sendCmd()">בצע</button>
     <div>
       <span class="ex" onclick="ex(this)">מה הפניות הדחופות שלי?</span>
       <span class="ex" onclick="ex(this)">מה נכנס היום?</span>
-      <span class="ex" onclick="ex(this)">תכתוב לדוד גביזון שהאולם פנוי ביום חמישי</span>
-      <span class="ex" onclick="ex(this)">תסמן את הפנייה של יסמין כטופל</span>
-      <span class="ex" onclick="ex(this)">תתקשר למשה כהן</span>
-      <span class="ex" onclick="ex(this)">תנווט לעיריית בת ים</span>
+      <span class="ex" onclick="ex(this)">תכתוב לדוד ניסיון שהאולם פנוי ביום חמישי</span>
+      <span class="ex" onclick="ex(this)">תסמן את הפנייה של רונית כטופל</span>
+      <span class="ex" onclick="ex(this)">תתקשר לדוד ניסיון</span>
+      <span class="ex" onclick="ex(this)">תנווט לבניין העירייה</span>
       <span class="ex" onclick="ex(this)">תכתוב מייל לדוד שהבקשה שלו אושרה</span>
       <span class="ex" onclick="ex(this)">תפתח פנייה חדשה: משה כהן, בור בכביש ברחוב הרצל</span>
       <span class="ex" onclick="ex(this)">תקבע לי פגישה עם משה כהן מחר ב-10 על תקציב ההסעות</span>
@@ -472,14 +474,17 @@
 </div>
 
 <script>
-const DEPTS = ['חינוך','הנדסה','רווחה','תברואה','אחר'];
+let DEPTS = ['חינוך','הנדסה','רווחה','תברואה','אחר'];  // replaced by the list in the settings tab when the server provides it
 const TABS = [
-  {k:'open', t:'פתוחות'}, {k:'eli', t:'⭐ אלי'}, {k:'agenda', t:'📅 יומן'}, {k:'urgent', t:'🔴 דחופות'}, {k:'stale', t:'⏳ תקועות'},
+  {k:'open', t:'פתוחות'}, {k:'eli', t:'⭐ מנהל'}, {k:'agenda', t:'📅 יומן'}, {k:'urgent', t:'🔴 דחופות'}, {k:'stale', t:'⏳ תקועות'},
   {k:'progress', t:'בטיפול'}, {k:'done', t:'טופלו'}, {k:'all', t:'הכל'}
 ];
-const ELI_PH = ['505255020','535403575'];
-const isEli = i => String(i.source||'') === 'אלי' || String(i.name||'').trim() === 'אלי יריב' || ELI_PH.some(p => String(i.phone||'').replace(/\D/g,'').endsWith(p));
-let S = { items:[], templates:[], tab:'open', dept:'', cur:null, hist:{} };
+// Manager tab comes from server settings when available. The legacy source value keeps
+// existing installations working until their Apps Script starts returning cfg.
+let MGR = { name:'', phones:[] };
+const hasMgr = () => !!(MGR.name || MGR.phones.length || S.items.some(i => ['אלי','מנהל'].includes(String(i.source||'').trim())));
+const isEli = i => ['אלי','מנהל'].includes(String(i.source||'').trim()) || (MGR.name && String(i.name||'').trim() === MGR.name) || MGR.phones.some(p => p && String(i.phone||'').replace(/\D/g,'').endsWith(p));
+let S = { items:[], templates:[], tab:'open', dept:'', cur:null, hist:{}, limit:80 };
 
 /* ---------- server bridge: the page talks to the Apps Script "engine" ---------- */
 const CFG = (() => {
@@ -487,7 +492,7 @@ const CFG = (() => {
   try { api = localStorage.getItem('crm_api') || ''; k = localStorage.getItem('crm_k') || ''; } catch(e){}
   // a setup link may carry the settings after #  (…/#api=…&k=…)
   const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get('api') && h.get('k')) {
+  if (h.get('api') && h.get('k') && /^https:\/\/script\.google\.com\/.+\/exec$/.test(h.get('api'))) {
     api = h.get('api'); k = h.get('k');
     try { localStorage.setItem('crm_api', api); localStorage.setItem('crm_k', k); } catch(e){}
     history.replaceState(null, '', location.pathname);
@@ -498,20 +503,42 @@ const DEMO_MODE = /[?&]demo/.test(location.search);
 const OPEN_ID = new URLSearchParams(location.hash.slice(1)).get('open') || '';
 if (OPEN_ID) history.replaceState(null, '', location.pathname + location.search);
 
-function call(fn, ...args){
-  if (DEMO_MODE) return Promise.resolve(DEMO[fn] ? DEMO[fn](...args) : null);
-  if (!CFG.api || !CFG.k) { showSetup(); return Promise.reject(new Error('NOT_SET_UP')); }
-  return fetch(CFG.api, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },  // simple request – no CORS preflight
-    body: JSON.stringify({ k: CFG.k, fn, args })
-  }).then(r => r.json()).then(j => {
-    if (!j.ok) {
-      if (j.error === 'UNAUTHORIZED') showSetup('קוד הגישה לא נכון');
-      throw new Error(j.error);
-    }
-    return j.result;
-  });
+const READ_ONLY_CALLS = new Set(['getData','getLastReport','getReports','getWaQueue','searchContacts','getPersonHistory']);
+const sleepMs = ms => new Promise(r => setTimeout(r, ms));
+async function call(fn, ...args){
+  if (DEMO_MODE) return DEMO[fn] ? DEMO[fn](...args) : null;
+  if (!CFG.api || !CFG.k) { showSetup(); throw new Error('NOT_SET_UP'); }
+  // Retry reads only. Retrying a write could create a duplicate ticket/message.
+  const attempts = READ_ONLY_CALLS.has(fn) ? 3 : 1;
+  const timeoutMs = /^(audio|runCommand|summarize)/.test(fn) ? 120000 : (fn === 'getData' ? 30000 : 20000);
+  let lastError;
+  for (let attempt = 0; attempt < attempts; attempt++){
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try{
+      const r = await fetch(CFG.api, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },  // simple request – no CORS preflight
+        body: JSON.stringify({ k: CFG.k, fn, args }),
+        signal: ctl.signal,
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer'
+      });
+      let j;
+      try{ j = await r.json(); }catch(e){ throw new Error('תשובת שרת לא תקינה (' + r.status + ')'); }
+      if (!r.ok || !j.ok) {
+        if (j && j.error === 'UNAUTHORIZED') showSetup('קוד הגישה לא נכון');
+        throw new Error((j && j.error) || ('שגיאת שרת ' + r.status));
+      }
+      return j.result;
+    }catch(e){
+      lastError = e && e.name === 'AbortError' ? new Error('השרת לא ענה בזמן – נסה שוב') : e;
+      if (attempt + 1 >= attempts || /UNAUTHORIZED|NOT_SET_UP/.test(String(lastError.message || lastError))) break;
+      await sleepMs(600 * (attempt + 1));
+    }finally{ clearTimeout(timer); }
+  }
+  throw lastError;
 }
 
 /* ---------- first-time setup (saved on this phone only) ---------- */
@@ -524,9 +551,9 @@ function showSetup(msg){
     ${msg ? `<div class="reply">⚠️ ${esc(msg)}</div>` : ''}
     <div class="hint">פעם אחת בלבד – נשמר בטלפון הזה.</div>
     <label class="hint">כתובת ה-Web App (מסתיימת ב-/exec)</label>
-    <input class="search" id="setApi" dir="ltr" value="${esc(CFG.api)}" placeholder="https://script.google.com/macros/s/.../exec">
+    <input class="search" id="setApi" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(CFG.api)}" placeholder="https://script.google.com/macros/s/.../exec">
     <label class="hint">קוד גישה</label>
-    <input class="search" id="setK" dir="ltr" value="${esc(CFG.k)}">
+    <input class="search" id="setK" type="password" dir="ltr" autocomplete="current-password" spellcheck="false" value="${esc(CFG.k)}">
     <button class="btn" style="width:100%;margin-top:10px" onclick="saveSetup()">שמור והתחבר</button>
   </div>`;
   document.body.appendChild(d);
@@ -555,9 +582,18 @@ function ageText(d){
 const isDone = i => (i.status||'').trim() === 'טופל';
 const isNR = i => (i.status||'').trim() === 'לא רלוונטי';
 const isUrgent = i => /דחוף/.test(i.urgency||'');
-function lastTouch(i){ return parseDate(i.updated) || parseDate(i.opened); }
+function cachedDate(i, field, cacheField){
+  if (i[cacheField + 'Src'] !== i[field]){ i[cacheField + 'Src'] = i[field]; i[cacheField] = parseDate(i[field]); }
+  return i[cacheField];
+}
+function lastTouch(i){ return cachedDate(i,'updated','_updatedDate') || cachedDate(i,'opened','_openedDate'); }
+function searchText(i){
+  const src = [i.name,i.phone,i.summary,i.task,i.lastMsg,i.id].join(' ');
+  if (i._searchSrc !== src){ i._searchSrc = src; i._search = src.toLowerCase(); }
+  return i._search;
+}
 const isEvent = i => !!(i.type||'').trim();
-const whenOf = i => parseDate(i.when);
+const whenOf = i => cachedDate(i,'when','_whenDate');
 const isLate = i => isEvent(i) && !isDone(i) && whenOf(i) && whenOf(i) < Date.now();
 const isStale = i => !isDone(i) && !isEvent(i) && lastTouch(i) && (Date.now()-lastTouch(i)) > 48*36e5;
 const needsSummary = i => i.type==='פגישה' && !isDone(i) && !i.msum && whenOf(i) && whenOf(i) < Date.now();
@@ -608,26 +644,36 @@ function toast(t, actLabel, actFn, ms){
 /* ---------- load & render ---------- */
 async function load(){
   document.getElementById('list').innerHTML = '<div class="spin">טוען…</div>';
+  loadWaQueue();
+  call('getLastReport').then(r => {
+    const el = document.getElementById('report');
+    if(r && r.text){ el.style.display='block'; el.innerHTML = '🤖 <b>דוח העוזר האחרון</b> (' + esc(r.date) + '): ' + esc(r.text); }
+  }).catch(()=>{});
   try{
     const d = await call('getData');
+    if (d.cfg) {
+      if (d.cfg.depts && d.cfg.depts.length) DEPTS = d.cfg.depts;
+      MGR = { name: String(d.cfg.managerName||'').trim(), phones: (d.cfg.managerPhones||[]).map(p => String(p).replace(/\D/g,'').slice(-9)) };
+      const t = TABS.find(x => x.k === 'eli'); if (t && MGR.name) t.t = '⭐ ' + MGR.name.split(/\s+/)[0];
+    }
     S.items = (d.items || []).filter(i => !isNR(i) && !staleMeeting(i)); S.templates = d.templates || [];
-    render(); checkDue(); drawEmpty(); loadWaQueue();
+    render(); checkDue(); drawEmpty();
     if (OPEN_ID && S.items.some(i => i.id === OPEN_ID)) openItem(OPEN_ID);
-    call('getLastReport').then(r => {
-      const el = document.getElementById('report');
-      if(r && r.text){ el.style.display='block'; el.innerHTML = '🤖 <b>דוח העוזר האחרון</b> (' + esc(r.date) + '): ' + esc(r.text); }
-    }).catch(()=>{});
   }catch(e){
     document.getElementById('list').innerHTML = '<div class="empty">שגיאה בטעינה: ' + esc(e.message||e) + '</div>';
   }
 }
 
-function go(tab){ S.tab = tab; const h=document.getElementById('hdrT'); if(h) h.textContent = tab==='agenda' ? '📅 יומן' : '📋 פניות'; if(!WIDE()){ document.getElementById('detail').classList.remove('open'); S.cur = null; } render(); window.scrollTo(0,0); }
+function go(tab){ S.tab = tab; S.limit = 80; const h=document.getElementById('hdrT'); if(h) h.textContent = tab==='agenda' ? '📅 יומן' : '📋 פניות'; if(!WIDE()){ document.getElementById('detail').classList.remove('open'); S.cur = null; } render(); window.scrollTo(0,0); }
+let RENDER_TIMER = null;
+function renderSoon(){ clearTimeout(RENDER_TIMER); RENDER_TIMER = setTimeout(() => { S.limit = 80; render(); }, 120); }
+function showMore(){ S.limit += 120; render(); }
+function moreButton(list){ return list.length > S.limit ? '<button class="btn ghost" style="width:100%;margin:8px 0" onclick="showMore()">הצג עוד (' + (list.length - S.limit) + ')</button>' : ''; }
 function render(){
   const open = S.items.filter(i => !isDone(i));
   const today = new Date(); today.setHours(0,0,0,0);
   const tomorrow = new Date(today.getTime()+864e5);
-  const isToday = i => (parseDate(i.opened)||0) >= today && !isEvent(i);
+  const isToday = i => (cachedDate(i,'opened','_openedDate')||0) >= today && !isEvent(i);
   document.getElementById('sOpen').textContent = open.length;
   document.getElementById('sUrg').textContent = open.filter(isUrgent).length;
   document.getElementById('sStale').textContent = open.filter(isStale).length;
@@ -638,7 +684,7 @@ function render(){
   document.getElementById('nbList').classList.toggle('on', S.tab!=='agenda');
   document.getElementById('nbAgenda').classList.toggle('on', S.tab==='agenda');
 
-  document.getElementById('tabs').innerHTML = TABS.map(t =>
+  document.getElementById('tabs').innerHTML = TABS.filter(t => t.k !== 'eli' || hasMgr()).map(t =>
     `<button class="tab ${S.tab===t.k?'on':''}" onclick="go('${t.k}')">${t.t}</button>`).join('');
   document.getElementById('deptSel').innerHTML = ['', ...DEPTS].map(d =>
     `<option value="${d}" ${S.dept===d?'selected':''}>${d ? 'מחלקה: ' + d : 'כל המחלקות'}</option>`).join('');
@@ -658,7 +704,7 @@ function render(){
     }
   });
   if(S.dept) list = list.filter(i => (i.dept||'אחר') === S.dept);
-  if(q) list = list.filter(i => [i.name,i.phone,i.summary,i.task,i.lastMsg,i.id].join(' ').includes(q));
+  if(q) list = list.filter(i => searchText(i).includes(q.toLowerCase()));
   if(S.tab!=='agenda') list.sort((a,b) => (lastTouch(b)||0)-(lastTouch(a)||0)); // newest update first
   if(S.tab!=='agenda' && S.tab!=='eli'){ // a person with several tickets = one card
     const seen = {};
@@ -673,9 +719,9 @@ function render(){
 
   const el = document.getElementById('list');
   if(S.tab==='agenda'){ renderAgenda(el, list); return; }
-  if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--bad)" onclick="openEliTask()">➕ משימה חדשה מאלי</button>' + (list.length ? list.slice(0,200).map(ticketCard).join('') : '<div class="empty">אין משימות פתוחות מאלי</div>'); return; }
+  if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--bad)" onclick="openEliTask()">➕ משימה חדשה מ' + esc(MGR.name || 'המנהל') + '</button>' + (list.length ? list.slice(0,S.limit).map(ticketCard).join('') + moreButton(list) : '<div class="empty">אין משימות פתוחות מ' + esc(MGR.name || 'המנהל') + '</div>'); return; }
   if(!list.length){ el.innerHTML = '<div class="empty">אין פניות להצגה 🎉</div>'; return; }
-  el.innerHTML = list.slice(0,200).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('');
+  el.innerHTML = list.slice(0,S.limit).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('') + moreButton(list);
 }
 function ticketCard(i){
   const cls = isDone(i) ? 'done' : isUrgent(i) ? 'urgent' : isStale(i) ? 'stale' : '';
@@ -735,8 +781,8 @@ function openNewTicket(){
 }
 function openEliTask(){
   openNewTicket();
-  document.getElementById('tkName').value = 'אלי יריב';
-  document.getElementById('tkPhone').value = '0505255020';
+  document.getElementById('tkName').value = MGR.name || '';
+  document.getElementById('tkPhone').value = MGR.phones[0] ? '0' + MGR.phones[0] : '';
   document.getElementById('tkUrg').checked = true;
   setTimeout(() => { const s = document.getElementById('tkSum'); if (s) s.focus(); }, 50);
 }
@@ -1420,8 +1466,12 @@ function drawWaQueue(){
 }
 function waQPick(k){ const m = WA_Q[k]; if(m) openWa(m.name, m.text, m.row); }
 function waQDone(row, cancel){
+  const removed = WA_Q.filter(m => m.row === row);
   WA_Q = WA_Q.filter(m => m.row !== row); drawWaQueue();
-  call('markWaSent', row, !!cancel).catch(() => {});
+  call('markWaSent', row, !!cancel).catch(e => {
+    WA_Q = removed.concat(WA_Q); drawWaQueue();
+    toast('ההודעה לא סומנה בשרת: ' + (e.message || e));
+  });
 }
 
 /* ---------- reports ---------- */
@@ -1450,24 +1500,24 @@ const DEMO = {
   getData: () => ({
     templates: [{topic:'שיחה שלא נענתה', text:'היי {שם}, ראיתי שניסית להתקשר. אחזור אליך בהקדם.'},{topic:'חינוך', text:'שלום {שם}, העברתי את פנייתך לאגף החינוך.'}],
     items: [
-      {row:5,id:'P-1',opened:'07/11/2026 08:10:00',updated:'07/11/2026 09:00:00',name:'יסמין ולקומיר',phone:'',dept:'תברואה',summary:'בקשה לריסוס בגן מפרשית – הילדים חוזרים עקוצים',task:'לבדוק מועד ריסוס',status:'חדש',urgency:'רגיל',draft:'בוקר טוב יסמין, העברתי לתברואה.',actions:'1. להעביר לתברואה\n2. לעדכן את הפונה',log:'',msgCount:'2',prev:'1'},
-      {row:4,id:'P-2',opened:'01/11/2026 10:00:00',updated:'02/11/2026 10:00:00',name:'מירית דבורה',phone:'0529330516',dept:'חינוך',summary:'פנייה דחופה בנושא שפ״ע',status:'בטיפול',urgency:'דחוף',draft:'',log:'📱 02/11 – הועבר',msgCount:'5',prev:'2'},
-      {row:3,id:'P-3',opened:'20/10/2026 10:00:00',name:'דן פנטירו',phone:'0523982771',dept:'אחר',summary:'תיאום פגישה',status:'טופל',urgency:'רגיל'},
-      {row:7,id:'P-7',opened:'18/11/2026 09:58:07',name:'עיריית תל אביב',dept:'אחר',summary:'📧 בקשה לתיאום פגישה',status:'חדש',urgency:'רגיל',source:'Gmail',email:'a@b.c'},
-      {row:6,id:'P-4',opened:'16/11/2026 10:00:00',name:'מיה לוי',phone:'0547710003',dept:'חינוך',summary:'פגישה על הסעות לגנים – להביא את רשימת הגנים',status:'חדש',urgency:'רגיל',type:'פגישה',when:'17/11/2026 10:00',remind:'30',msum:''}
+      {row:5,id:'P-1',opened:'07/11/2026 08:10:00',updated:'07/11/2026 09:00:00',name:'רונית ישראלי',phone:'',dept:'תברואה',summary:'בקשה לריסוס בגן הדוגמה – הילדים חוזרים עקוצים',task:'לבדוק מועד ריסוס',status:'חדש',urgency:'רגיל',draft:'בוקר טוב רונית, העברתי לתברואה.',actions:'1. להעביר לתברואה\n2. לעדכן את הפונה',log:'',msgCount:'2',prev:'1'},
+      {row:4,id:'P-2',opened:'01/11/2026 10:00:00',updated:'02/11/2026 10:00:00',name:'יוסי לדוגמה',phone:'0500000001',dept:'חינוך',summary:'פנייה דחופה בנושא הסעה לבית הספר',status:'בטיפול',urgency:'דחוף',draft:'',log:'📱 02/11 – הועבר',msgCount:'5',prev:'2'},
+      {row:3,id:'P-3',opened:'20/10/2026 10:00:00',name:'דנה בדיקה',phone:'0500000002',dept:'אחר',summary:'תיאום פגישה',status:'טופל',urgency:'רגיל'},
+      {row:7,id:'P-7',opened:'18/11/2026 09:58:07',name:'מחלקת רכש',dept:'אחר',summary:'📧 בקשה לתיאום פגישה',status:'חדש',urgency:'רגיל',source:'Gmail',email:'a@b.c'},
+      {row:6,id:'P-4',opened:'16/11/2026 10:00:00',name:'מיה דמו',phone:'0500000003',dept:'חינוך',summary:'פגישה על הסעות לגנים – להביא את רשימת הגנים',status:'חדש',urgency:'רגיל',type:'פגישה',when:'17/11/2026 10:00',remind:'30',msum:''}
     ]}),
   getLastReport: () => ({date:'07/11/2026 07:47', text:'3 חדשות, 1 דחופה, 40 פתוחות'}),
   updateItem: (id,row,f,n) => null,
   getPersonHistory: () => [{id:'P-OLD1',opened:'03/09/2026 10:00:00',status:'טופל',dept:'חינוך',summary:'פנייה ישנה לדוגמה – הסעות לגן'}],
-  runCommand: (t) => ({reply:'הכנתי הודעה לדוד גביזון. סימנתי את הפנייה של יסמין כטופל.', done:[{type:'whatsapp',name:'דוד גביזון',phone:'0505553212',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]},{type:'update',item:{id:'P-1',row:5,name:'יסמין ולקומיר',status:'טופל',dept:'תברואה',urgency:'רגיל',summary:'ריסוס'}}]}),
-  getReports: () => ({live:{text:'📋 דוח מצב – 08/11 12:00\nפתוחות: 2 · דחופות: 1 · תקועות 48ש׳+: 1\n\n🔴 דחופות:\n🔴 מירית דבורה · חינוך – שפ״ע'}, history:[{date:'08/11/2026 10:00',text:'📋 דוח מצב – 10:00\nפתוחות: 3'}]}),
+  runCommand: (t) => ({reply:'הכנתי הודעה לדוד ניסיון. סימנתי את הפנייה של רונית כטופל.', done:[{type:'whatsapp',name:'דוד ניסיון',phone:'0500000004',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]},{type:'update',item:{id:'P-1',row:5,name:'רונית ישראלי',status:'טופל',dept:'תברואה',urgency:'רגיל',summary:'ריסוס'}}]}),
+  getReports: () => ({live:{text:'📋 דוח מצב – 08/11 12:00\nפתוחות: 2 · דחופות: 1 · תקועות 48ש׳+: 1\n\n🔴 דחופות:\n🔴 יוסי לדוגמה · חינוך – הסעה לבית הספר'}, history:[{date:'08/11/2026 10:00',text:'📋 דוח מצב – 10:00\nפתוחות: 3'}]}),
   sendStatusReport: () => ({}),
   createItem: (n,p,d,s,u) => ({row:20,id:'P-20',opened:'18/11/2026 09:00:00',name:n,phone:p,dept:d,summary:s,status:'חדש',urgency:u}),
   createEvent: (k,t,n,p,w) => ({row:9,id:'P-9',opened:'17/11/2026 09:00:00',name:n,phone:p,summary:t,status:'חדש',type:k,when:w.replace(/(\d+)-(\d+)-(\d+)T/,'$3/$2/$1 '),remind:'30'}),
   saveMeetingSummary: (id,r,n) => ({msum:'📝 סוכם להביא את רשימת הגנים עד יום חמישי.\n\nמשימות המשך:\n• לשלוח רשימה למיה', draft:'היי מיה, תודה על הפגישה. אשלח את רשימת הגנים עד חמישי.'}),
   rescheduleEvent: (id,r,w) => ({when: w.replace(/(\d+)-(\d+)-(\d+)T/,'$3/$2/$1 ')}),
-  searchContacts: (q) => [{name:'שירה גבאי',phone:'0538200956'},{name:'שירה כהן',phone:'0501112222'}].filter(c => c.name.includes(q.trim()) || c.phone.includes(q.replace(/\D/g,''))),
-  getWaQueue: () => [{row:2,name:'דוד גביזון',phone:'0505553212',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]}],
+  searchContacts: (q) => [{name:'נועה לדוגמה',phone:'0500000005'},{name:'נועה בדיקה',phone:'0500000006'}].filter(c => c.name.includes(q.trim()) || c.phone.includes(q.replace(/\D/g,''))),
+  getWaQueue: () => [{row:2,name:'דוד ניסיון',phone:'0500000004',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]}],
   markWaSent: () => true
 };
 
