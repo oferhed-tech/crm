@@ -562,7 +562,7 @@ function showSetup(msg){
 function saveSetup(){
   const api = document.getElementById('setApi').value.trim(), k = document.getElementById('setK').value.trim();
   if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(api) || !k) { toast('בדוק את הכתובת והקוד'); return; }
-  try { localStorage.setItem('crm_api', api); localStorage.setItem('crm_k', k); } catch(e){}
+  try { localStorage.setItem('crm_api', api); localStorage.setItem('crm_k', k); localStorage.removeItem('crm_data_cache_v1'); } catch(e){}
   location.reload();
 }
 
@@ -643,18 +643,58 @@ function toast(t, actLabel, actFn, ms){
 }
 
 /* ---------- load & render ---------- */
+// Instant open: the last open-items list is kept on this device only and shown
+// immediately on the next open while fresh data loads in the background.
+// Done/irrelevant items are not cached, so the payload stays small.
+const DATA_CACHE_KEY = 'crm_data_cache_v1';
+function readDataCache(){
+  if (DEMO_MODE || !CFG.api) return null;
+  try{
+    const c = JSON.parse(localStorage.getItem(DATA_CACHE_KEY) || 'null');
+    if (!c || c.api !== CFG.api || !c.data || !Array.isArray(c.data.items)) return null;
+    if (Date.now() - (+c.at || 0) > 12 * 36e5) return null;  // older than 12h: don't show
+    return c;
+  }catch(e){ return null; }
+}
+function writeDataCache(d){
+  if (DEMO_MODE || !CFG.api || !d) return;
+  try{
+    const open = (d.items || []).filter(i => !isDone(i) && !isNR(i));
+    localStorage.setItem(DATA_CACHE_KEY, JSON.stringify({
+      at: Date.now(), api: CFG.api,
+      data: { items: open, templates: d.templates || [], cfg: d.cfg || null }
+    }));
+  }catch(e){ /* storage full/unavailable: instant open just won't happen */ }
+}
+function clearDataCache(){ try{ localStorage.removeItem(DATA_CACHE_KEY); }catch(e){} }
+let OPENED_FROM_LINK = false;
+function applyData(d, fromCache){
+  if (d.cfg) {
+    if (d.cfg.depts && d.cfg.depts.length) DEPTS = d.cfg.depts;
+    MGR = { name: String(d.cfg.managerName||'').trim(), phones: (d.cfg.managerPhones||[]).map(p => String(p).replace(/\D/g,'').slice(-9)) };
+    const t = TABS.find(x => x.k === 'eli'); if (t && MGR.name) t.t = '⭐ ' + MGR.name.split(/\s+/)[0];
+  }
+  S.items = (d.items || []).filter(i => !isNR(i) && !staleMeeting(i)); S.templates = d.templates || [];
+  render(); drawEmpty();
+  if (!fromCache) checkDue();
+  if (!OPENED_FROM_LINK && OPEN_ID && S.items.some(i => i.id === OPEN_ID)) { OPENED_FROM_LINK = true; openItem(OPEN_ID); }
+}
+let FIRST_LOAD = true;
 async function load(){
-  document.getElementById('list').innerHTML = '<div class="spin">טוען…</div>';
+  const cached = FIRST_LOAD ? readDataCache() : null;
+  FIRST_LOAD = false;
+  if (cached) {
+    applyData(cached.data, true);
+    toast('מציג את הרשימה מהפתיחה הקודמת, מעדכן ברקע…', null, null, 3500);
+  } else {
+    document.getElementById('list').innerHTML = '<div class="spin">טוען…</div>';
+  }
   try{
     const d = await call('getData');
-    if (d.cfg) {
-      if (d.cfg.depts && d.cfg.depts.length) DEPTS = d.cfg.depts;
-      MGR = { name: String(d.cfg.managerName||'').trim(), phones: (d.cfg.managerPhones||[]).map(p => String(p).replace(/\D/g,'').slice(-9)) };
-      const t = TABS.find(x => x.k === 'eli'); if (t && MGR.name) t.t = '⭐ ' + MGR.name.split(/\s+/)[0];
-    }
-    S.items = (d.items || []).filter(i => !isNR(i) && !staleMeeting(i)); S.templates = d.templates || [];
-    render(); checkDue(); drawEmpty();
-    if (OPEN_ID && S.items.some(i => i.id === OPEN_ID)) openItem(OPEN_ID);
+    writeDataCache(d);
+    const curId = S.cur && S.cur.id;
+    applyData(d, false);
+    if (curId && S.items.some(i => i.id === curId)) { S.cur = S.items.find(i => i.id === curId); drawDetail(); }
     setTimeout(() => {
       loadWaQueue();
       call('getLastReport').then(r => {
@@ -663,7 +703,14 @@ async function load(){
       }).catch(()=>{});
     }, 300);
   }catch(e){
-    document.getElementById('list').innerHTML = '<div class="empty">שגיאה בטעינה: ' + esc(e.message||e) + '</div>';
+    if (/UNAUTHORIZED|NOT_SET_UP/.test(String(e.message || e))) clearDataCache();
+    if (cached) {
+      const t = new Date(+cached.at);
+      const hm = String(t.getHours()).padStart(2,'0') + ':' + String(t.getMinutes()).padStart(2,'0');
+      toast('לא הצלחתי לעדכן – מציג נתונים מהשעה ' + hm, null, null, 4500);
+    } else {
+      document.getElementById('list').innerHTML = '<div class="empty">שגיאה בטעינה: ' + esc(e.message||e) + '</div>';
+    }
   }
 }
 
