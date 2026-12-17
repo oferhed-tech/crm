@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -22,7 +24,7 @@ android {
         if (!ksB64.isNullOrBlank()) {
             create("release") {
                 val f = File(System.getProperty("java.io.tmpdir"), "crm-release.jks")
-                f.writeBytes(java.util.Base64.getDecoder().decode(ksB64.trim()))
+                f.writeBytes(Base64.getDecoder().decode(ksB64.trim()))
                 storeFile = f
                 storePassword = System.getenv("CRM_KEYSTORE_PASSWORD")
                 keyAlias = "crm"
