@@ -4,6 +4,7 @@ import android.app.Notification
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
 import org.json.JSONObject
 
 /**
@@ -43,7 +44,7 @@ class NotifListener : NotificationListenerService() {
             // one separately; fall back to the ordinary text/big-text fields.
             val messages = mutableListOf<Pair<String, Long>>()
             if (Build.VERSION.SDK_INT >= 24) {
-                Notification.MessagingStyle.extractMessagingStyleFromNotification(n)
+                NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
                     ?.messages
                     ?.forEach { msg ->
                         val text = msg.text?.toString()?.trim().orEmpty()
