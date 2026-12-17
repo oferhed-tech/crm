@@ -26,7 +26,20 @@ jobs:
         env:
           CRM_KEYSTORE_B64: ${{ secrets.CRM_KEYSTORE_B64 }}
           CRM_KEYSTORE_PASSWORD: ${{ secrets.CRM_KEYSTORE_PASSWORD }}
-        run: gradle assembleRelease --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          gradle assembleRelease --no-daemon 2>&1 | tee ../build.log
+      - name: Save the build log to the build-log branch (only when the build fails)
+        if: failure()
+        run: |
+          git config user.name "build bot"; git config user.email "bot@users.noreply.github.com"
+          tail -c 60000 build.log > /tmp/build.log
+          git checkout --orphan build-log
+          git rm -rf --cached . > /dev/null
+          cp /tmp/build.log build.log
+          git add build.log
+          git commit -m "build log ${{ github.run_number }}"
+          git push -f origin build-log
       - name: Rename
         run: cp android/app/build/outputs/apk/release/app-release.apk crm-assistant.apk
       - name: Publish as the latest release
