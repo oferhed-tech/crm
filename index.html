@@ -333,6 +333,7 @@
     <div style="display:flex;gap:6px">
       <button class="iconbtn" onclick="openWa()">💬 וואטסאפ</button>
       <button class="iconbtn" onclick="load()">⟳ רענן</button>
+      <button class="iconbtn" onclick="showSetup()" title="הגדרות חיבור">⚙️</button>
     </div>
   </div>
   <div class="stats">
@@ -526,7 +527,7 @@ async function call(fn, ...args){
         referrerPolicy: 'no-referrer'
       });
       let j;
-      try{ j = await r.json(); }catch(e){ throw new Error('תשובת שרת לא תקינה (' + r.status + ')'); }
+      try{ j = await r.json(); }catch(e){ showSetup('הכתובת שהוזנה לא מחזירה תשובת CRM. בדוק שזו כתובת ה־Web App של המנוע, שמסתיימת ב־/exec, ולא כתובת קליטת הוואטסאפ.'); throw new Error('תשובת שרת לא תקינה (' + r.status + ')'); }
       if (!r.ok || !j.ok) {
         if (j && j.error === 'UNAUTHORIZED') showSetup('קוד הגישה לא נכון');
         throw new Error((j && j.error) || ('שגיאת שרת ' + r.status));
