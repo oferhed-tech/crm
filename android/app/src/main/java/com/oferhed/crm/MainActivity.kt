@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
 import android.os.Message
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -38,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private var keepListening = false
     private var pendingWebPermission: PermissionRequest? = null
     private var fileCallback: ValueCallback<Array<android.net.Uri>>? = null
+    @Volatile private var trustedPage = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,16 +55,34 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
+            allowFileAccess = false
+            allowContentAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            if (Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = true
         }
         web.addJavascriptInterface(Bridge(), "CRMNative")
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 val url = req.url.toString()
-                if (Opener.isExternal(url)) { Opener.open(this@MainActivity, url); return true }
-                return false
+                // Only the configured CRM origin may load inside the privileged WebView.
+                if (isTrustedUrl(url)) return false
+                if (Opener.isAllowed(url)) { Opener.open(this@MainActivity, url); return true }
+                if (req.url.scheme.equals("https", ignoreCase = true)) {
+                    // Ordinary web links go to the browser, without the native bridge.
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, req.url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) {}
+                }
+                return true
+            }
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                trustedPage = isTrustedUrl(url)
             }
             override fun onPageFinished(view: WebView, url: String) {
-                view.evaluateJavascript(SPEECH_POLYFILL, null)
+                trustedPage = isTrustedUrl(url)
+                if (trustedPage) view.evaluateJavascript(SPEECH_POLYFILL, null)
             }
         }
         web.webChromeClient = object : WebChromeClient() {
@@ -71,7 +91,14 @@ class MainActivity : AppCompatActivity() {
                 val tmp = WebView(this@MainActivity)
                 tmp.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
-                        Opener.open(this@MainActivity, req.url.toString()); v.destroy(); return true
+                        val url = req.url.toString()
+                        if (Opener.isAllowed(url)) Opener.open(this@MainActivity, url)
+                        else if (req.url.scheme.equals("https", ignoreCase = true)) {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, req.url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) {}
+                        }
+                        v.destroy(); return true
                     }
                 }
                 (resultMsg.obj as WebView.WebViewTransport).webView = tmp
@@ -80,8 +107,14 @@ class MainActivity : AppCompatActivity() {
             }
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
+                    val audioOnly = request.resources.filter {
+                        it == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+                    }.toTypedArray()
+                    if (!isTrustedUrl(request.origin.toString()) || audioOnly.isEmpty()) {
+                        request.deny(); return@runOnUiThread
+                    }
                     if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                        request.grant(request.resources)
+                        request.grant(audioOnly)
                     } else {
                         pendingWebPermission = request
                         ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.RECORD_AUDIO), 11)
@@ -95,11 +128,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         web.loadUrl(Config.app(this))
+        Net.flush(this)
         PushService.start(this)
     }
 
     override fun onResume() {
         super.onResume()
+        Net.flush(this)
         PushService.start(this)
         Thread { CalendarSync.sync(applicationContext) }.start()
     }
@@ -117,7 +152,7 @@ class MainActivity : AppCompatActivity() {
         super.onRequestPermissionsResult(code, perms, results)
         val ok = results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED
         if (code == 11) {
-            pendingWebPermission?.let { if (ok) it.grant(it.resources) else it.deny() }
+            pendingWebPermission?.let { if (ok) it.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else it.deny() }
             pendingWebPermission = null
         } else if (code == 12 && ok) {
             startListening()
@@ -128,6 +163,21 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() {
         if (web.canGoBack()) web.goBack() else super.onBackPressed()
     }
+
+    private fun originOf(url: String): String? {
+        val uri = try { Uri.parse(url) } catch (_: Exception) { return null }
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        val port = if (uri.port >= 0) ":${uri.port}" else ""
+        return "$scheme://$host$port"
+    }
+
+    private fun isTrustedUrl(url: String): Boolean {
+        val trusted = originOf(Config.app(this)) ?: return false
+        return originOf(url) == trusted && trusted.startsWith("https://")
+    }
+
+    private fun bridgeAllowed(): Boolean = trustedPage
 
     // long-press the app's own settings: from the CRM page, call CRMNative.settings()
     private fun openSettings() = startActivity(Intent(this, SetupActivity::class.java))
@@ -185,11 +235,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class Bridge {
-        @JavascriptInterface fun listen(continuous: Boolean) = runOnUiThread { keepListening = continuous; startListening() }
-        @JavascriptInterface fun stopListen() = runOnUiThread { keepListening = false; speech?.stopListening(); if (listening) { listening = false; js("end") } }
-        @JavascriptInterface fun open(url: String) = runOnUiThread { Opener.open(this@MainActivity, url) }
-        @JavascriptInterface fun settings() = runOnUiThread { openSettings() }
-        @JavascriptInterface fun isApp(): Boolean = true
+        @JavascriptInterface fun listen(continuous: Boolean) = runOnUiThread {
+            if (!bridgeAllowed()) return@runOnUiThread
+            keepListening = continuous; startListening()
+        }
+        @JavascriptInterface fun stopListen() = runOnUiThread {
+            keepListening = false; speech?.stopListening()
+            if (listening) { listening = false; js("end") }
+        }
+        @JavascriptInterface fun open(url: String) = runOnUiThread {
+            if (bridgeAllowed()) Opener.open(this@MainActivity, url)
+        }
+        @JavascriptInterface fun settings() = runOnUiThread {
+            if (bridgeAllowed()) openSettings()
+        }
+        @JavascriptInterface fun isApp(): Boolean = bridgeAllowed()
     }
 
     override fun onDestroy() {
