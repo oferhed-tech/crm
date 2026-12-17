@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="theme-color" content="#0c1b36">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1474,5 +1477,6 @@ load();
 if (/[?&]wa\b/.test(location.search)) { setTimeout(() => { try { openWa(); } catch(e) {} }, 400); }
 if (/[?&]mic\b/.test(location.search)) { setTimeout(() => { try { openCmd(); toggleMic(); } catch(e) {} }, 400); }
 </script>
+<script>if('serviceWorker' in navigator && !window.CRMNative){ navigator.serviceWorker.register('sw.js').catch(()=>{}); }</script>
 </body>
 </html>
