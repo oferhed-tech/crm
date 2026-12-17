@@ -115,6 +115,10 @@ class SetupActivity : AppCompatActivity() {
             set.add("com.whatsapp.w4b")
             prefs.edit().putString("pkgs", set.joinToString(",")).apply()
         }
+        check("לקלוט שיחות שלא נענו (במקום המקרו Crm 2)", CallReceiver.enabled(this)) { on ->
+            CallReceiver.setEnabled(this, on)
+            if (on) ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS), 2)
+        }
         note(Config.summary(this))
 
         title("בדיקה")
