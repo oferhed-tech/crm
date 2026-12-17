@@ -101,6 +101,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         PushService.start(this)
+        Thread { CalendarSync.sync(applicationContext) }.start()
     }
 
     @Deprecated("Deprecated in Java")

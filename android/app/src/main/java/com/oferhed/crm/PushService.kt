@@ -28,7 +28,7 @@ class PushService : Service() {
         @Volatile private var running = false
 
         fun start(c: Context) {
-            if (Config.topic(c).isBlank()) return
+            if (Config.topic(c).isBlank() && CalendarSync.selected(c).isEmpty()) return
             val i = Intent(c, PushService::class.java)
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i) else c.startService(i)
         }
@@ -45,6 +45,13 @@ class PushService : Service() {
             running = true
             stop = false
             worker = Thread { loop() }.also { it.start() }
+            // meetings from the phone calendar (work Outlook) every 3 hours
+            Thread {
+                while (!stop) {
+                    CalendarSync.sync(applicationContext)
+                    sleep(3 * 60 * 60 * 1000L)
+                }
+            }.start()
         }
         return START_STICKY
     }

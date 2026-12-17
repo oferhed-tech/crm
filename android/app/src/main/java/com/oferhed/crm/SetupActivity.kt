@@ -119,6 +119,8 @@ class SetupActivity : AppCompatActivity() {
             CallReceiver.setEnabled(this, on)
             if (on) ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS), 2)
         }
+        val calNames = CalendarSync.calendars(this).filter { it.first in CalendarSync.selected(this) }.joinToString(", ") { it.second }
+        small(if (calNames.isEmpty()) "בחירת יומן לפגישות (במקום המקרו אאוט לוק)" else "יומן פגישות: $calNames – שינוי") { chooseCalendars() }
         note(Config.summary(this))
 
         title("בדיקה")
@@ -129,6 +131,32 @@ class SetupActivity : AppCompatActivity() {
             setOnClickListener { startActivity(Intent(this@SetupActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)); finish() }
         }
         box.addView(done, lp(top = 40))
+    }
+
+    private fun chooseCalendars() {
+        if (!CalendarSync.hasPermission(this)) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_CALENDAR), 3); return
+        }
+        val cals = CalendarSync.calendars(this)
+        if (cals.isEmpty()) { Toast.makeText(this, "לא נמצאו יומנים בטלפון", Toast.LENGTH_LONG).show(); return }
+        val sel = CalendarSync.selected(this).toMutableSet()
+        val checked = cals.map { it.first in sel }.toBooleanArray()
+        AlertDialog.Builder(this).setTitle("מאיזה יומן לקחת פגישות ל-CRM?")
+            .setMultiChoiceItems(cals.map { it.second }.toTypedArray(), checked) { _, i, on ->
+                if (on) sel.add(cals[i].first) else sel.remove(cals[i].first)
+            }
+            .setPositiveButton("שמירה") { _, _ ->
+                CalendarSync.setSelected(this, sel)
+                PushService.start(this)
+                Thread { CalendarSync.sync(applicationContext) }.start()
+                render()
+            }.setNegativeButton("ביטול", null).show()
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, perms, results)
+        if (code == 3 && results.isNotEmpty() && results[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) chooseCalendars()
+        render()
     }
 
     private fun pasteDialog() {
