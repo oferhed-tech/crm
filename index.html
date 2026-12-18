@@ -914,9 +914,9 @@ function openNewEvent(prefill){
   document.getElementById('evDate').value = d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
   document.getElementById('evTime').value = pad(d.getHours())+':'+pad(d.getMinutes());
   ['evTitle','evName','evPhone','evNotes'].forEach(k => document.getElementById(k).value = '');
-  if(prefill){ document.getElementById('evName').value = prefill.name||''; document.getElementById('evPhone').value = prefill.phone||''; }
+  if(prefill){ document.getElementById('evName').value = prefill.name||''; document.getElementById('evPhone').value = prefill.phone||''; document.getElementById('evTitle').value = prefill.title||''; document.getElementById('evNotes').value = prefill.notes||''; }
   document.getElementById('evDept').innerHTML = DEPTS.map(x => `<option ${x==='אחר'?'selected':''}>${x}</option>`).join('');
-  setKind('פגישה');
+  setKind(prefill && prefill.kind ? prefill.kind : 'פגישה');
   document.getElementById('evSheet').classList.add('open');
   askNotify();
 }
@@ -1057,7 +1057,9 @@ function drawDetail(){
     <details class="sec">
       <summary>📝 תיעוד טיפול</summary>
       <p style="font-size:15px;color:#445;white-space:pre-wrap;margin:0">${esc(i.log)||'—'}</p>
-      <div class="inline"><input id="note" placeholder="הוסף הערה…"><button class="btn" onclick="addNote()">הוסף</button></div>
+      <div class="inline"><input id="note" placeholder="תאר את הטיפול או את ההמשך…"><button class="btn" onclick="addNote()">הוסף</button></div>
+      <div class="two" style="margin-top:8px"><button class="btn ghost" onclick="followReminder()">⏰ תזכורת המשך</button><button class="btn ghost" onclick="followMail()">✉️ מייל המשך</button></div>
+      <div class="hint">כתוב בתיבה למעלה מה צריך לעשות, למשל "לדבר עם דוד" או נוסח מייל, ואז בחר תזכורת או מייל.</div>
     </details>
     <div style="height:40px"></div>`;
 }
@@ -1327,6 +1329,8 @@ function toggleUrgent(){ const u = isUrgent(S.cur) ? 'רגיל' : 'דחוף'; re
 function setField(k, v, note){ return save({[k]: v}, note); }
 function savePhone(){ const v=document.getElementById('ph').value.trim(); if(v) save({phone: v}, 'נוסף טלפון'); }
 function addNote(){ const v=document.getElementById('note').value.trim(); if(v) save({}, v, 'ההערה נוספה ✓'); }
+function followReminder(){ const i=S.cur, v=document.getElementById('note').value.trim(); openNewEvent({kind:'תזכורת', title:v||('המשך טיפול: '+(i.name||i.summary||'')), name:i.name||'', phone:phoneOf(i)||'', notes:'המשך לפנייה '+i.id+(i.summary?': '+i.summary:'')}); }
+function followMail(){ const i=S.cur, v=document.getElementById('note').value.trim(); const subj='המשך טיפול בפנייה '+i.id+(i.name?' – '+i.name:''); window.open('mailto:?subject='+encodeURIComponent(subj)+'&body='+encodeURIComponent(v),'_blank'); if(v) save({}, 'נפתח מייל המשך: '+v.slice(0,120), 'המייל נפתח ✓'); }
 
 function sendMail(e){
   e.preventDefault();
