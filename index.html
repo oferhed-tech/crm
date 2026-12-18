@@ -324,6 +324,27 @@
     html{background:#e6e0d3}
     body{box-shadow:0 0 40px rgba(12,27,54,.15)}
   }
+
+  /* ===== desktop layout ===== */
+  @media (min-width: 900px){
+    html{background:var(--bg)}
+    body{max-width:none;margin:0;box-shadow:none;padding-bottom:96px}
+    header{padding:16px 32px 16px;border-radius:0 0 28px 28px}
+    .top,.stats{max-width:1280px;margin-left:auto;margin-right:auto}
+    .stats{margin-top:14px}
+    .stat{padding:12px 8px}
+    .bar,.tabs,.depts,.filters{max-width:1280px;margin-left:auto;margin-right:auto;padding-left:32px;padding-right:32px}
+    #report{max-width:1216px;margin-left:auto;margin-right:auto}
+    #list{max-width:1280px;margin:0 auto;padding:14px 32px 110px;display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px;align-items:start}
+    #list .card{margin-bottom:0}
+    #list .grp,#list .empty,#list .spin{grid-column:1/-1}
+    .card:hover{box-shadow:var(--sh2)}
+    nav.bottom{left:0;right:0;width:auto;transform:none;justify-content:center}
+    nav.bottom button{flex:0 0 150px}
+    #detail{left:50%;right:auto;width:min(820px,94vw);transform:translateX(-50%);box-shadow:0 0 60px rgba(0,0,0,.25)}
+    .sheet{align-items:center;justify-content:center}
+    .sheet .box{width:min(680px,94vw);max-width:none;border-radius:20px;max-height:90vh}
+  }
 </style>
 </head>
 <body>
