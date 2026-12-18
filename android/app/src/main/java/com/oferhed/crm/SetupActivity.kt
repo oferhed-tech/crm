@@ -72,7 +72,7 @@ class SetupActivity : AppCompatActivity() {
 
         step(Config.isSet(this), "1. חיבור ל-CRM",
             "בגיליון ה-CRM במחשב: תפריט 🔧 התקנה ← קוד לטלפון. סורקים כאן את הקוד.",
-            "סריקת קוד QR") {
+            if (Config.isSet(this)) "סריקה מחדש של קוד QR" else "סריקת קוד QR", always = true) {
             scan.launch(ScanOptions().setPrompt("כוון את המצלמה לקוד שבגיליון").setBeepEnabled(false).setOrientationLocked(false))
         }
         small("או הדבקת קוד ההתקנה כטקסט") { pasteDialog() }
@@ -178,13 +178,13 @@ class SetupActivity : AppCompatActivity() {
 
     private fun note(t: String) = box.addView(TextView(this).apply { text = t; textSize = 15f; setTextColor(Color.DKGRAY) }, lp())
 
-    private fun step(ok: Boolean, head: String, desc: String, button: String, action: () -> Unit) {
+    private fun step(ok: Boolean, head: String, desc: String, button: String, always: Boolean = false, action: () -> Unit) {
         box.addView(TextView(this).apply {
             text = (if (ok) "✅ " else "⬜ ") + head; textSize = 18f; setTypeface(typeface, Typeface.BOLD)
             setTextColor(if (ok) Color.parseColor("#1B8A3A") else Color.BLACK)
         }, lp(30))
         note(desc)
-        if (!ok) box.addView(Button(this).apply { text = button; setOnClickListener { action() } }, lp())
+        if (!ok || always) box.addView(Button(this).apply { text = button; setOnClickListener { action() } }, lp())
     }
 
     private fun small(t: String, action: () -> Unit) = box.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
