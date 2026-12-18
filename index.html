@@ -498,7 +498,7 @@
 <script>
 let DEPTS = ['חינוך','הנדסה','רווחה','תברואה','אחר'];  // replaced by the list in the settings tab when the server provides it
 const TABS = [
-  {k:'open', t:'פתוחות'}, {k:'eli', t:'⭐ מנהל'}, {k:'agenda', t:'📅 יומן'}, {k:'urgent', t:'🔴 דחופות'}, {k:'stale', t:'⏳ תקועות'},
+  {k:'open', t:'פתוחות'}, {k:'eli', t:'⭐ מנהל'}, {k:'agenda', t:'📅 יומן'}, {k:'reminders', t:'⏰ תזכורות'}, {k:'urgent', t:'🔴 דחופות'}, {k:'stale', t:'⏳ תקועות'},
   {k:'progress', t:'בטיפול'}, {k:'done', t:'טופלו'}, {k:'all', t:'הכל'}
 ];
 // Manager tab comes from server settings when available. The legacy source value keeps
@@ -770,6 +770,7 @@ function render(){
     switch(S.tab){
       case 'open': return !isDone(i);
       case 'agenda': return isEvent(i) && !isDone(i);
+      case 'reminders': return i.type==='תזכורת' && !isDone(i);
       case 'urgent': return !isDone(i) && isUrgent(i);
       case 'stale': return isStale(i);
       case 'today': return isToday(i);
@@ -794,7 +795,7 @@ function render(){
   document.getElementById('cnt').textContent = list.length + ' ברשימה';
 
   const el = document.getElementById('list');
-  if(S.tab==='agenda'){ renderAgenda(el, list); return; }
+  if(S.tab==='agenda' || S.tab==='reminders'){ renderAgenda(el, list); return; }
   if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--bad)" onclick="openEliTask()">➕ משימה חדשה מ' + esc(MGR.name || 'המנהל') + '</button>' + (list.length ? list.slice(0,S.limit).map(ticketCard).join('') + moreButton(list) : '<div class="empty">אין משימות פתוחות מ' + esc(MGR.name || 'המנהל') + '</div>'); return; }
   if(!list.length){ el.innerHTML = '<div class="empty">אין פניות להצגה 🎉</div>'; return; }
   el.innerHTML = list.slice(0,S.limit).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('') + moreButton(list);
@@ -1330,7 +1331,7 @@ function setField(k, v, note){ return save({[k]: v}, note); }
 function savePhone(){ const v=document.getElementById('ph').value.trim(); if(v) save({phone: v}, 'נוסף טלפון'); }
 function addNote(){ const v=document.getElementById('note').value.trim(); if(v) save({}, v, 'ההערה נוספה ✓'); }
 function followReminder(){ const i=S.cur, v=document.getElementById('note').value.trim(); openNewEvent({kind:'תזכורת', title:v||('המשך טיפול: '+(i.name||i.summary||'')), name:i.name||'', phone:phoneOf(i)||'', notes:'המשך לפנייה '+i.id+(i.summary?': '+i.summary:'')}); }
-function followMail(){ const i=S.cur, v=document.getElementById('note').value.trim(); const subj='המשך טיפול בפנייה '+i.id+(i.name?' – '+i.name:''); window.open('mailto:?subject='+encodeURIComponent(subj)+'&body='+encodeURIComponent(v),'_blank'); if(v) save({}, 'נפתח מייל המשך: '+v.slice(0,120), 'המייל נפתח ✓'); }
+function followMail(){ const i=S.cur, v=document.getElementById('note').value.trim(); const subj='המשך טיפול בפנייה '+i.id+(i.name?' – '+i.name:''); location.href='mailto:?subject='+encodeURIComponent(subj)+'&body='+encodeURIComponent(v); if(v) save({}, 'נפתח מייל המשך: '+v.slice(0,120), 'המייל נפתח ✓'); }
 
 function sendMail(e){
   e.preventDefault();
