@@ -514,7 +514,7 @@ const CFG = (() => {
   try { api = localStorage.getItem('crm_api') || ''; k = localStorage.getItem('crm_k') || ''; } catch(e){}
   // a setup link may carry the settings after #  (…/#api=…&k=…)
   const h = new URLSearchParams(location.hash.slice(1));
-  if (h.get('api') && h.get('k') && /^https:\/\/script\.google\.com\/.+\/exec$/.test(h.get('api'))) {
+  if (!api && !k && h.get('api') && h.get('k') && /^https:\/\/script\.google\.com\/.+\/exec$/.test(h.get('api'))) {
     api = h.get('api'); k = h.get('k');
     try { localStorage.setItem('crm_api', api); localStorage.setItem('crm_k', k); } catch(e){}
     history.replaceState(null, '', location.pathname);
