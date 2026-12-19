@@ -13,13 +13,17 @@ import org.json.JSONObject
  */
 object Config {
     private const val PREFS = "crm_config"
-    const val DEFAULT_APP = "https://oferhed-tech.github.io/crm/"
+    /** Screen for a new install that has not scanned a setup QR yet: the general CRM template. */
+    const val DEFAULT_APP = "https://oferhed-tech.github.io/crm-template/"
+    /** Devices set up before the QR carried an "app" address keep the screen they always opened. */
+    private const val LEGACY_APP = "https://oferhed-tech.github.io/crm/"
     const val PUSH_SERVER = "https://ntfy.sh"
 
     private fun p(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun app(c: Context): String =
-        p(c).getString("app", null)?.takeIf { isHttpsUrl(it) } ?: DEFAULT_APP
+        p(c).getString("app", null)?.takeIf { isHttpsUrl(it) }
+            ?: if (intake(c).isNotBlank()) LEGACY_APP else DEFAULT_APP
 
     fun intake(c: Context): String =
         p(c).getString("intake", "")?.takeIf { isHttpsUrl(it) } ?: ""
