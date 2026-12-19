@@ -31,7 +31,14 @@
       "package.json"
     ],
     "win": {
-      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "icon": "build/icon.ico",
       "artifactName": "CRM-Setup.${ext}"
     },
@@ -49,6 +56,11 @@
         "provider": "generic",
         "url": "https://github.com/oferhed-tech/crm/releases/download/windows-latest"
       }
-    ]
+    ],
+    "electronLanguages": [
+      "he",
+      "en-US"
+    ],
+    "compression": "maximum"
   }
 }
