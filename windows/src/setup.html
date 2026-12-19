@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:">
+<title>הגדרת CRM</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", Arial, sans-serif; background: #f4f6fb; color: #1d2433; }
+  .wrap { max-width: 500px; margin: 0 auto; padding: 26px 24px 30px; }
+  .head { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
+  .head img { width: 44px; height: 44px; border-radius: 10px; }
+  h1 { font-size: 22px; margin: 0; }
+  p.lead { color: #4a5468; margin: 6px 0 20px; line-height: 1.5; }
+  label { display: block; font-weight: 600; margin: 16px 0 6px; }
+  input { width: 100%; padding: 10px 12px; font-size: 15px; border: 1px solid #c9d0de; border-radius: 8px; background: #fff; direction: ltr; text-align: left; }
+  input:focus { outline: 2px solid #3b6cf6; border-color: #3b6cf6; }
+  .hint { font-size: 13px; color: #5d6678; margin-top: 5px; line-height: 1.45; }
+  .box { background: #fff; border: 1px solid #e1e6ef; border-radius: 12px; padding: 4px 16px 16px; margin-top: 14px; }
+  .box h2 { font-size: 15px; margin: 12px 0 0; }
+  button { margin-top: 22px; width: 100%; padding: 12px; font-size: 16px; font-weight: 600; border: 0; border-radius: 9px; background: #3b6cf6; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  .err { color: #b3261e; margin-top: 12px; min-height: 20px; font-size: 14px; }
+  .ver { text-align: center; color: #8a93a5; font-size: 12px; margin-top: 14px; }
+  .link { color: #3b6cf6; cursor: pointer; text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head"><img src="icon.png" alt=""><h1 id="title">ברוכים הבאים ל-CRM</h1></div>
+  <p class="lead" id="lead">שני צעדים קצרים וזה מוכן. את כתובת המנוע ואת קוד הגישה מקבלים בסוף ההתקנה של המנוע (אותם פרטים שמכניסים בטלפון).</p>
+
+  <label for="site">כתובת האתר של ה-CRM</label>
+  <input id="site" type="url" spellcheck="false" autocomplete="off">
+  <div class="hint">אם לא קיבלת כתובת אחרת, השאר את הכתובת שכבר כתובה. אפשר גם להדביק כאן קישור התקנה מלא.</div>
+
+  <div class="box">
+    <h2>חיבור למנוע</h2>
+    <label for="api">כתובת המנוע</label>
+    <input id="api" type="url" spellcheck="false" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec">
+    <label for="k">קוד גישה</label>
+    <input id="k" type="password" spellcheck="false" autocomplete="off">
+    <div class="hint" id="engineHint">אפשר להשאיר ריק ולהכניס את הפרטים במסך של האתר עצמו.</div>
+  </div>
+
+  <button id="save">שמור והתחבר</button>
+  <div class="err" id="err"></div>
+  <div class="ver" id="ver"></div>
+</div>
+<script src="setup.js"></script>
+</body>
+</html>

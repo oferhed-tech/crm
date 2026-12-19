@@ -1,0 +1,54 @@
+{
+  "name": "crm-desktop",
+  "productName": "CRM",
+  "version": "1.0.0",
+  "description": "CRM – Windows desktop app for the CRM web app",
+  "main": "src/main.js",
+  "author": "oferhed-tech",
+  "license": "UNLICENSED",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.8.0"
+  },
+  "build": {
+    "appId": "com.oferhed.crm.desktop",
+    "productName": "CRM",
+    "copyright": "oferhed-tech",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico",
+      "artifactName": "CRM-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "CRM",
+      "uninstallDisplayName": "CRM",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/oferhed-tech/crm/releases/download/windows-latest"
+      }
+    ]
+  }
+}
