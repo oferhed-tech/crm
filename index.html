@@ -360,7 +360,7 @@
   <div class="stats">
     <div class="stat" id="stOpen" onclick="go('open')"><b id="sOpen">–</b><span>פתוחות</span></div>
     <div class="stat red" id="stUrg" onclick="go('urgent')"><b id="sUrg">–</b><span>דחופות</span></div>
-    <div class="stat" id="stStale" onclick="go('stale')"><b id="sStale">–</b><span>תקועות</span></div>
+    <div class="stat" id="stStale" onclick="go('stale')"><b id="sStale">–</b><span>לא טופל שבוע</span></div>
     <div class="stat" id="stToday" onclick="go('today')"><b id="sToday">–</b><span>נכנסו היום</span></div>
     <div class="stat" id="stAgenda" onclick="go('agenda')"><b id="sAgenda">–</b><span>📅 היום</span></div>
   </div>
@@ -496,9 +496,9 @@
 </div>
 
 <script>
-let DEPTS = ['חינוך','הנדסה','רווחה','תברואה','אחר'];  // replaced by the list in the settings tab when the server provides it
+let DEPTS = ['חינוך','תפו"ס','ארנונה וגבייה','חניה ותחבורה','הנדסה ובנייה','תשתיות','תברואה וסביבה','גינון','רווחה','פיקוח וביטחון','תרבות קהילה וספורט','דת ובתי כנסת','עסקים ורישוי','מנהל','אישי','לא רלוונטי','אחר'];  // replaced by the list in the settings tab when the server provides it
 const TABS = [
-  {k:'open', t:'פתוחות'}, {k:'eli', t:'⭐ מנהל'}, {k:'agenda', t:'📅 יומן'}, {k:'reminders', t:'⏰ תזכורות'}, {k:'urgent', t:'🔴 דחופות'}, {k:'stale', t:'⏳ תקועות'},
+  {k:'open', t:'פתוחות'}, {k:'eli', t:'⭐ מנהל'}, {k:'meetings', t:'🤝 פגישות'}, {k:'reminders', t:'⏰ תזכורות'}, {k:'agenda', t:'📅 יומן'}, {k:'urgent', t:'🔴 דחופות'}, {k:'stale', t:'⏳ לא טופל שבוע'},
   {k:'progress', t:'בטיפול'}, {k:'done', t:'טופלו'}, {k:'all', t:'הכל'}
 ];
 // Manager tab comes from server settings when available. The legacy source value keeps
@@ -622,7 +622,7 @@ function searchText(i){
 const isEvent = i => !!(i.type||'').trim();
 const whenOf = i => cachedDate(i,'when','_whenDate');
 const isLate = i => isEvent(i) && !isDone(i) && whenOf(i) && whenOf(i) < Date.now();
-const isStale = i => !isDone(i) && !isEvent(i) && lastTouch(i) && (Date.now()-lastTouch(i)) > 48*36e5;
+const isStale = i => !isDone(i) && !isEvent(i) && lastTouch(i) && (Date.now()-lastTouch(i)) > 7*864e5; // not treated for a week
 const needsSummary = i => i.type==='פגישה' && !isDone(i) && !i.msum && whenOf(i) && whenOf(i) < Date.now();
 // a meeting whose time passed 3 hours ago with no summary or recording is hidden (the server deletes it too)
 const MEETING_GRACE_MS = 3*36e5;
@@ -750,7 +750,7 @@ function render(){
   const today = new Date(); today.setHours(0,0,0,0);
   const tomorrow = new Date(today.getTime()+864e5);
   const isToday = i => (cachedDate(i,'opened','_openedDate')||0) >= today && !isEvent(i);
-  document.getElementById('sOpen').textContent = open.length;
+  document.getElementById('sOpen').textContent = open.filter(i => !isEvent(i)).length; // meetings/reminders are not inquiries
   document.getElementById('sUrg').textContent = open.filter(isUrgent).length;
   document.getElementById('sStale').textContent = open.filter(isStale).length;
   document.getElementById('sToday').textContent = S.items.filter(isToday).length;
@@ -768,9 +768,10 @@ function render(){
   const q = document.getElementById('q').value.trim();
   let list = S.items.filter(i => {
     switch(S.tab){
-      case 'open': return !isDone(i);
+      case 'open': return !isDone(i) && !isEvent(i);
       case 'agenda': return isEvent(i) && !isDone(i);
       case 'reminders': return i.type==='תזכורת' && !isDone(i);
+      case 'meetings': return i.type==='פגישה' && !isDone(i);
       case 'urgent': return !isDone(i) && isUrgent(i);
       case 'stale': return isStale(i);
       case 'today': return isToday(i);
@@ -782,7 +783,7 @@ function render(){
   });
   if(S.dept) list = list.filter(i => (i.dept||'אחר') === S.dept);
   if(q) list = list.filter(i => searchText(i).includes(q.toLowerCase()));
-  if(S.tab!=='agenda') list.sort((a,b) => (lastTouch(b)||0)-(lastTouch(a)||0)); // newest update first
+  if(S.tab!=='agenda') list.sort((a,b) => (isStale(b)-isStale(a)) || ((lastTouch(b)||0)-(lastTouch(a)||0))); // week-untreated first, then newest
   if(S.tab!=='agenda' && S.tab!=='eli'){ // a person with several tickets = one card
     const seen = {};
     list = list.filter(i => {
@@ -795,7 +796,7 @@ function render(){
   document.getElementById('cnt').textContent = list.length + ' ברשימה';
 
   const el = document.getElementById('list');
-  if(S.tab==='agenda' || S.tab==='reminders'){ renderAgenda(el, list); return; }
+  if(S.tab==='agenda' || S.tab==='reminders' || S.tab==='meetings'){ renderAgenda(el, list); return; }
   if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--bad)" onclick="openEliTask()">➕ משימה חדשה מ' + esc(MGR.name || 'המנהל') + '</button>' + (list.length ? list.slice(0,S.limit).map(ticketCard).join('') + moreButton(list) : '<div class="empty">אין משימות פתוחות מ' + esc(MGR.name || 'המנהל') + '</div>'); return; }
   if(!list.length){ el.innerHTML = '<div class="empty">אין פניות להצגה 🎉</div>'; return; }
   el.innerHTML = list.slice(0,S.limit).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('') + moreButton(list);
@@ -811,6 +812,8 @@ function ticketCard(i){
     <div class="tags">
       ${(i._more||[]).length?`<span class="tag p">📂 ${i._more.length+1} פניות של הפונה</span>`:''}
       <span class="tag">${esc(i.dept||'אחר')}</span>
+      ${i.kind?`<span class="tag">${esc(i.kind)}</span>`:''}
+      ${isStale(i)?'<span class="tag r">⏳ לא טופל שבוע</span>':''}
       <span class="tag ${isDone(i)?'g':(i.status==='בטיפול'?'y':'')}">${esc(i.status||'חדש')}</span>
       ${i.source==='Gmail'?'<span class="tag">📧 מייל</span>':''}
       ${+i.prev>0?`<span class="tag y">פונה חוזר</span>`:''}
@@ -1006,6 +1009,8 @@ function drawDetail(){
         ${isUrgent(i)?'<span class="tag r">🔴 דחוף</span>':''}
         ${isEvent(i)?`<span class="tag p">${esc(i.type)}</span>`:''}
         <span class="tag">${esc(i.dept||'אחר')}</span>
+      ${i.kind?`<span class="tag">${esc(i.kind)}</span>`:''}
+      ${isStale(i)?'<span class="tag r">⏳ לא טופל שבוע</span>':''}
         <span class="tag ${isDone(i)?'g':(i.status==='בטיפול'?'y':'')}">${esc(i.status||'חדש')}</span>
         ${+i.prev>0?`<span class="tag y">פונה חוזר · ${esc(i.prev)}</span>`:''}
       </div>
