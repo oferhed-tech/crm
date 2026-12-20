@@ -71,7 +71,7 @@ class SetupActivity : AppCompatActivity() {
         note("עוברים על השלבים לפי הסדר. כל שלב שהושלם מסומן ב-✅")
 
         step(Config.isSet(this), "1. חיבור ל-CRM",
-            "בגיליון ה-CRM במחשב: תפריט 🔧 התקנה ← קוד לטלפון. סורקים כאן את הקוד.",
+            "בגיליון ה-CRM במחשב: בתפריט CRM (או 🔧 התקנה) בוחרים \"קוד לטלפון (QR)\". סורקים כאן את הקוד.",
             if (Config.isSet(this)) "סריקה מחדש של קוד QR" else "סריקת קוד QR", always = true) {
             scan.launch(ScanOptions().setPrompt("כוון את המצלמה לקוד שבגיליון").setBeepEnabled(false).setOrientationLocked(false))
         }
@@ -105,6 +105,12 @@ class SetupActivity : AppCompatActivity() {
             }
         }
 
+        val calNames = CalendarSync.calendars(this).filter { it.first in CalendarSync.selected(this) }.joinToString(", ") { it.second }
+        step(calNames.isNotEmpty(), if (Build.VERSION.SDK_INT >= 33) "6. פגישות מהיומן (רשות)" else "5. פגישות מהיומן (רשות)",
+            if (calNames.isEmpty()) "בוחרים את היומן של הטלפון (Google או Outlook), ופגישות השבוע הקרוב ייכנסו ל-CRM לבד."
+            else "יומן פגישות: $calNames",
+            if (calNames.isEmpty()) "בחירת יומן" else "שינוי היומן", always = true) { chooseCalendars() }
+
         title("הגדרות")
         check("קליטת הודעות פעילה", Config.intakeOn(this)) { Config.setIntakeOn(this, it) }
         val prefs = getSharedPreferences("crm_config", MODE_PRIVATE)
@@ -119,8 +125,6 @@ class SetupActivity : AppCompatActivity() {
             CallReceiver.setEnabled(this, on)
             if (on) ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS), 2)
         }
-        val calNames = CalendarSync.calendars(this).filter { it.first in CalendarSync.selected(this) }.joinToString(", ") { it.second }
-        small(if (calNames.isEmpty()) "בחירת יומן לפגישות (במקום המקרו אאוט לוק)" else "יומן פגישות: $calNames – שינוי") { chooseCalendars() }
         note(Config.summary(this))
 
         title("בדיקה")
@@ -135,10 +139,30 @@ class SetupActivity : AppCompatActivity() {
 
     private fun chooseCalendars() {
         if (!CalendarSync.hasPermission(this)) {
+            val prefs = getSharedPreferences("crm_config", MODE_PRIVATE)
+            val askedBefore = prefs.getBoolean("calAsked", false)
+            if (askedBefore && !ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.READ_CALENDAR)) {
+                // the phone no longer shows the question after a refusal: send them to the app's permissions
+                AlertDialog.Builder(this).setTitle("צריך לאשר גישה ליומן")
+                    .setMessage("הטלפון כבר לא שואל לבד. במסך שייפתח: הרשאות ← יומן ← לאפשר. ואז חוזרים לכאן ולוחצים שוב \"בחירת יומן\".")
+                    .setPositiveButton("פתיחת ההרשאות") { _, _ ->
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                    }.setNegativeButton("ביטול", null).show()
+                return
+            }
+            prefs.edit().putBoolean("calAsked", true).apply()
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_CALENDAR), 3); return
         }
         val cals = CalendarSync.calendars(this)
-        if (cals.isEmpty()) { Toast.makeText(this, "לא נמצאו יומנים בטלפון", Toast.LENGTH_LONG).show(); return }
+        if (cals.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("לא נמצא יומן בטלפון")
+                .setMessage("ה-CRM קורא את היומן שמסונכרן לטלפון.\n\n" +
+                    "יומן Outlook: באפליקציית Outlook ← הגדרות ← החשבון ← להפעיל \"סנכרון יומנים\".\n\n" +
+                    "יומן Google: הגדרות הטלפון ← חשבונות ← Google ← להפעיל סנכרון של יומן Google.\n\n" +
+                    "אחרי דקה חוזרים לכאן ולוחצים שוב \"בחירת יומן\".")
+                .setPositiveButton("הבנתי", null).show()
+            return
+        }
         val sel = CalendarSync.selected(this).toMutableSet()
         val checked = cals.map { it.first in sel }.toBooleanArray()
         AlertDialog.Builder(this).setTitle("מאיזה יומן לקחת פגישות ל-CRM?")
