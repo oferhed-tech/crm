@@ -25,7 +25,11 @@ object Net {
     private const val DELIVERED_KEY = "delivered"
     private const val MAX_DELIVERED = 2000
     private const val MAX_QUEUE = 1000
-    private const val MAX_ATTEMPTS = 60
+    /** After this many failures an event is still kept, but retried only every few hours. */
+    private const val SLOW_AFTER = 60
+    private const val SLOW_DELAY_MS = 6L * 3_600_000L
+    private const val LAST_ERROR_KEY = "last_error"
+    private const val DISCARDED_KEY = "discarded"
     private val worker = Executors.newSingleThreadExecutor()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var appContext: Context? = null
@@ -64,7 +68,12 @@ object Net {
             if ((0 until queue.length()).any { queue.optJSONObject(it)?.optString("id") == eventId }) {
                 true
             } else {
-                while (queue.length() >= MAX_QUEUE) queue.remove(0)
+                while (queue.length() >= MAX_QUEUE) {
+                    // Only when the phone could not deliver 1000 events: counted and shown in settings.
+                    queue.remove(0)
+                    val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    sp.edit().putInt(DISCARDED_KEY, sp.getInt(DISCARDED_KEY, 0) + 1).apply()
+                }
                 queue.put(JSONObject().apply {
                     put("id", eventId)
                     put("url", url)
@@ -107,7 +116,9 @@ object Net {
             } ?: return
 
             val id = item.optString("id")
-            val ok = postOnce(item.optString("url"), item.optString("body"))
+            val error = postOnce(item.optString("url"), item.optString("body"))
+            val ok = error == null
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(LAST_ERROR_KEY, error ?: "").apply()
             var delayMs = 0L
             synchronized(this) {
                 val queue = load(ctx)
@@ -121,13 +132,10 @@ object Net {
                     } else {
                         val current = queue.getJSONObject(index)
                         val attempts = current.optInt("attempts", 0) + 1
-                        if (attempts >= MAX_ATTEMPTS) {
-                            queue.remove(index)
-                        } else {
-                            delayMs = min(30L * 60_000L, 15_000L shl min(attempts, 7))
-                            current.put("attempts", attempts)
-                            current.put("next", System.currentTimeMillis() + delayMs)
-                        }
+                        delayMs = if (attempts >= SLOW_AFTER) SLOW_DELAY_MS
+                            else min(30L * 60_000L, 15_000L shl min(attempts, 7))
+                        current.put("attempts", attempts)
+                        current.put("next", System.currentTimeMillis() + delayMs)
                     }
                     save(ctx, queue)
                 }
@@ -149,8 +157,23 @@ object Net {
         }
     }
 
-    private fun postOnce(url: String, json: String): Boolean {
-        if (!url.startsWith("https://")) return false
+    /** Waiting events and the last delivery problem, for the settings screen. */
+    fun status(context: Context): String = synchronized(this) {
+        val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val waiting = load(context.applicationContext).length()
+        val error = sp.getString(LAST_ERROR_KEY, "").orEmpty()
+        val discarded = sp.getInt(DISCARDED_KEY, 0)
+        "ממתינות למשלוח: $waiting" +
+            (if (error.isNotEmpty()) "\nתקלה אחרונה במשלוח: $error" else "") +
+            (if (discarded > 0) "\nנמחקו כי התור התמלא: $discarded" else "")
+    }
+
+    /**
+     * Sends one event. Returns null when the script really handled it, otherwise a short reason.
+     * Apps Script runs the POST and answers with a redirect; the answer itself is behind it.
+     */
+    private fun postOnce(url: String, json: String): String? {
+        if (!url.startsWith("https://")) return "כתובת לא תקינה"
         var con: HttpURLConnection? = null
         return try {
             con = URL(url).openConnection() as HttpURLConnection
@@ -162,18 +185,27 @@ object Net {
             con.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             con.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
             val code = con.responseCode
-            if (code !in 200..399) return false
-            // Apps Script may answer 200 with {"ok":false,...}; do not drop the event then.
-            val response = try {
-                con.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(4096) }
-            } catch (_: Exception) { "" }
-            !Regex("\\\"ok\\\"\\s*:\\s*false").containsMatchIn(response)
-        } catch (_: Exception) {
-            false
+            if (code in 300..399) {
+                val next = con.getHeaderField("Location").orEmpty()
+                if (!next.startsWith("https://")) return "הפניה לא תקינה"
+                con.disconnect()
+                con = URL(next).openConnection() as HttpURLConnection
+                con.connectTimeout = 15_000
+                con.readTimeout = 60_000
+                Reply.problem(con.responseCode, read(con))
+            } else {
+                Reply.problem(code, read(con))
+            }
+        } catch (e: Exception) {
+            "אין תשובה מהשרת"
         } finally {
             con?.disconnect()
         }
     }
+
+    private fun read(con: HttpURLConnection): String = try {
+        con.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText().take(4096) }
+    } catch (_: Exception) { "" }
 
     private fun loadDelivered(ctx: Context): MutableSet<String> =
         (ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

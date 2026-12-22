@@ -76,5 +76,6 @@ object Config {
     fun summary(c: Context): String =
         "מסך: " + app(c) + "\n" +
         "קליטת וואטסאפ: " + (if (intake(c).isBlank()) "לא הוגדר" else "מוגדר") + "\n" +
-        "פקודות מ-Claude: " + (if (topic(c).isBlank()) "לא הוגדר" else "מוגדר")
+        "פקודות מ-Claude: " + (if (topic(c).isBlank()) "לא הוגדר" else "מוגדר") + "\n" +
+        Net.status(c)
 }
