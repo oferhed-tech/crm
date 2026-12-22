@@ -34,6 +34,7 @@ import org.json.JSONObject
 class MainActivity : AppCompatActivity() {
 
     private lateinit var web: WebView
+    private var loadedApp = ""
     private var speech: SpeechRecognizer? = null
     private var listening = false
     private var keepListening = false
@@ -127,13 +128,22 @@ class MainActivity : AppCompatActivity() {
                 return try { startActivityForResult(params.createIntent(), 21); true } catch (e: Exception) { fileCallback = null; false }
             }
         }
-        web.loadUrl(Config.app(this))
+        loadScreen()
         Net.flush(this)
         PushService.start(this)
     }
 
+    /** Opens the configured screen, also when the address was set up after this activity started. */
+    private fun loadScreen() {
+        val app = Config.app(this)
+        if (app == loadedApp) return
+        loadedApp = app
+        web.loadUrl(app)
+    }
+
     override fun onResume() {
         super.onResume()
+        loadScreen()
         Net.flush(this)
         PushService.start(this)
         Thread { CalendarSync.sync(applicationContext) }.start()

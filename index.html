@@ -582,8 +582,21 @@ function showSetup(msg){
     <label class="hint">קוד גישה</label>
     <input class="search" id="setK" type="password" dir="ltr" autocomplete="current-password" spellcheck="false" value="${esc(CFG.k)}">
     <button class="btn" style="width:100%;margin-top:10px" onclick="saveSetup()">שמור והתחבר</button>
+    ${CFG.api && CFG.k ? `<hr style="margin:16px 0;border:0;border-top:1px solid #ddd">
+    <div class="hint">המכשיר הזה מחובר. אפשר לחבר ממנו מכשיר נוסף: פותחים שם את הקישור, והמסך מתחבר לבד.<br><b>הקישור כולל את קוד הגישה – לשלוח רק לעצמך ולמחוק אחרי השימוש.</b></div>
+    <button class="btn" style="width:100%;margin-top:10px" onclick="copyConnectLink()">🔗 העתקת קישור חיבור</button>
+    <button class="btn" style="width:100%;margin-top:10px" onclick="document.getElementById('setup').remove()">סגירה</button>` : ''}
   </div>`;
   document.body.appendChild(d);
+}
+// The same link format the page already reads on a device that is not connected yet (see CFG).
+function connectLink(){
+  return location.origin + location.pathname + '#api=' + encodeURIComponent(CFG.api) + '&k=' + encodeURIComponent(CFG.k);
+}
+async function copyConnectLink(){
+  const link = connectLink();
+  try { await navigator.clipboard.writeText(link); toast('הקישור הועתק'); }
+  catch(e){ prompt('העתק את הקישור:', link); }
 }
 function saveSetup(){
   const api = document.getElementById('setApi').value.trim(), k = document.getElementById('setK').value.trim();
