@@ -796,7 +796,7 @@ function render(){
   });
   if(S.dept) list = list.filter(i => (i.dept||'אחר') === S.dept);
   if(q) list = list.filter(i => searchText(i).includes(q.toLowerCase()));
-  if(S.tab!=='agenda') list.sort((a,b) => (isStale(b)-isStale(a)) || ((lastTouch(b)||0)-(lastTouch(a)||0))); // week-untreated first, then newest
+  if(S.tab!=='agenda') list.sort((a,b) => (lastTouch(b)||0)-(lastTouch(a)||0)); // newest activity first; untreated ones keep their mark and tab
   if(S.tab!=='agenda' && S.tab!=='eli'){ // a person with several tickets = one card
     const seen = {};
     list = list.filter(i => {
