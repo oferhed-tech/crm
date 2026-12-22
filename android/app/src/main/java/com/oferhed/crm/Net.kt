@@ -81,6 +81,14 @@ object Net {
         return queued
     }
 
+    /** True when this event was already delivered or is waiting in the outbox. */
+    fun isKnown(context: Context, eventId: String): Boolean = synchronized(this) {
+        val ctx = context.applicationContext
+        if (loadDelivered(ctx).contains(eventId)) return@synchronized true
+        val queue = load(ctx)
+        (0 until queue.length()).any { queue.optJSONObject(it)?.optString("id") == eventId }
+    }
+
     /** Start/resume delivery. Safe to call on every app/service start. */
     fun flush(context: Context) {
         val ctx = context.applicationContext
@@ -149,7 +157,7 @@ object Net {
             con.requestMethod = "POST"
             con.instanceFollowRedirects = false
             con.connectTimeout = 15_000
-            con.readTimeout = 30_000
+            con.readTimeout = 60_000 // a voice message is transcribed before the script answers
             con.doOutput = true
             con.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             con.outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }

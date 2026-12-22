@@ -63,6 +63,8 @@ class NotifListener : NotificationListenerService() {
                 val eventId = Net.eventId(
                     "wa", sbn.packageName, sbn.key ?: "", title, text, timestamp.toString()
                 )
+                // a voice message: the app finds the recording and sends it itself (VoiceNotes)
+                if (VoiceNotes.handle(this, intake, eventId, title, text, timestamp)) { lastSent = title; continue }
                 val body = JSONObject()
                     .put("sender", title)
                     .put("text", text)

@@ -31,6 +31,12 @@ import com.journeyapps.barcodescanner.ScanOptions
 class SetupActivity : AppCompatActivity() {
 
     private lateinit var box: LinearLayout
+    private val pickVoice = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@registerForActivityResult
+        if (VoiceNotes.add(this, uri)) Toast.makeText(this, "תמלול הודעות קוליות פעיל ✔", Toast.LENGTH_LONG).show()
+        else Toast.makeText(this, "זו לא תיקיית ההודעות הקוליות. צריך לבחור את התיקייה שהשם שלה נגמר ב-Voice Notes", Toast.LENGTH_LONG).show()
+        render()
+    }
     private val scan = registerForActivityResult(ScanContract()) { r ->
         val text = r.contents ?: return@registerForActivityResult
         if (Config.apply(this, text)) {
@@ -111,6 +117,13 @@ class SetupActivity : AppCompatActivity() {
             else "יומן פגישות: $calNames",
             if (calNames.isEmpty()) "בחירת יומן" else "שינוי היומן", always = true) { chooseCalendars() }
 
+        val voiceNum = if (Build.VERSION.SDK_INT >= 33) "7" else "6"
+        step(VoiceNotes.isOn(this), "$voiceNum. תמלול הודעות קוליות (רשות)",
+            if (VoiceNotes.isOn(this)) "פעיל. תיקייה: ${VoiceNotes.folderNames(this)}. הודעה קולית מתושב נכנסת ל-CRM כטקסט."
+            else "מאשרים ל-CRM עוזר לקרוא רק את תיקיית ההודעות הקוליות של וואטסאפ, לא את כל הטלפון. כך הודעה קולית מתושב נכנסת ל-CRM כטקסט.",
+            if (VoiceNotes.isOn(this)) "הוספת תיקייה נוספת" else "בחירת תיקיית ההודעות הקוליות", always = true) { chooseVoiceFolder() }
+        if (VoiceNotes.isOn(this)) small("ביטול תמלול הודעות קוליות") { VoiceNotes.clear(this); render() }
+
         title("הגדרות")
         check("קליטת הודעות פעילה", Config.intakeOn(this)) { Config.setIntakeOn(this, it) }
         val prefs = getSharedPreferences("crm_config", MODE_PRIVATE)
@@ -135,6 +148,23 @@ class SetupActivity : AppCompatActivity() {
             setOnClickListener { startActivity(Intent(this@SetupActivity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)); finish() }
         }
         box.addView(done, lp(top = 40))
+    }
+
+    private fun chooseVoiceFolder() {
+        val choices = arrayOf("וואטסאפ ביזנס", "וואטסאפ רגיל")
+        AlertDialog.Builder(this).setTitle("מאיזה וואטסאפ לתמלל הודעות קוליות?")
+            .setItems(choices) { _, i ->
+                val business = i == 0
+                AlertDialog.Builder(this).setTitle("בחירת התיקייה")
+                    .setMessage("במסך שייפתח אמורה להופיע התיקייה \"" +
+                        (if (business) "WhatsApp Business Voice Notes" else "WhatsApp Voice Notes") +
+                        "\". לוחצים למטה \"שימוש בתיקייה הזו\" ואז \"אפשר\".\n\n" +
+                        "אם נפתחה תיקייה אחרת: Android ← media ← " + (if (business) "com.whatsapp.w4b ← WhatsApp Business ← Media ← WhatsApp Business Voice Notes" else "com.whatsapp ← WhatsApp ← Media ← WhatsApp Voice Notes") + ".")
+                    .setPositiveButton("המשך") { _, _ ->
+                        try { pickVoice.launch(VoiceNotes.initialUri(business)) }
+                        catch (e: Exception) { Toast.makeText(this, "לא הצלחתי לפתוח את בחירת התיקייה", Toast.LENGTH_LONG).show() }
+                    }.setNegativeButton("ביטול", null).show()
+            }.setNegativeButton("ביטול", null).show()
     }
 
     private fun chooseCalendars() {
