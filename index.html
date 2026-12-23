@@ -36,6 +36,11 @@
   .tabs::-webkit-scrollbar,.depts::-webkit-scrollbar{display:none}
   .tab{flex:none;border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 14px;font-size:14px;color:var(--ink)}
   .tab.on{background:var(--brand);border-color:var(--brand);color:#fff}
+  .chans{display:flex;gap:6px;overflow-x:auto;padding:10px 16px 0;scrollbar-width:none}
+  .chans::-webkit-scrollbar{display:none}
+  .chan{flex:1 0 auto;min-width:64px;border:1px solid var(--line);background:#fff;border-radius:12px;padding:6px 10px;font-size:13px;color:var(--ink);text-align:center}
+  .chan b{display:block;font-size:18px}
+  .chan.on{background:var(--brand);border-color:var(--brand);color:#fff}
   .depts .tab{font-size:13px;padding:5px 12px}
   .depts .tab.on{background:var(--brand2);border-color:var(--brand2)}
   #list{padding:8px 16px 90px}
@@ -333,7 +338,7 @@
     .top,.stats{max-width:1280px;margin-left:auto;margin-right:auto}
     .stats{margin-top:14px}
     .stat{padding:12px 8px}
-    .bar,.tabs,.depts,.filters{max-width:1280px;margin-left:auto;margin-right:auto;padding-left:32px;padding-right:32px}
+    .bar,.tabs,.chans,.depts,.filters{max-width:1280px;margin-left:auto;margin-right:auto;padding-left:32px;padding-right:32px}
     #report{max-width:1216px;margin-left:auto;margin-right:auto}
     #list{max-width:1280px;margin:0 auto;padding:14px 32px 110px;display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:14px;align-items:start}
     #list .card{margin-bottom:0}
@@ -369,6 +374,7 @@
 <div id="waQueue"></div>
 <div id="report"></div>
 <div class="bar"><input class="search" id="q" placeholder="🔍 חיפוש שם, טלפון או נושא…" oninput="renderSoon()"></div>
+<div class="chans" id="chans"></div>
 <div class="tabs" id="tabs"></div>
 <div class="filters"><select id="deptSel" onchange="S.dept=this.value;S.limit=80;render()"></select><span class="cnt" id="cnt"></span></div>
 <div id="list"><div class="spin">טוען…</div></div>
@@ -414,6 +420,9 @@
   </div>
 </div>
 
+<div class="sheet" id="trSheet" onclick="if(event.target===this)closeSheet('trSheet')">
+  <div class="box"><h2>➡️ העבר למחלקה <button class="x" onclick="closeSheet('trSheet')">✕</button></h2><div id="trBox"></div></div>
+</div>
 <div class="sheet" id="waSheet" onclick="if(event.target===this)closeSheet('waSheet')">
   <div class="box">
     <h2>💬 וואטסאפ לאיש קשר <button class="x" onclick="closeSheet('waSheet')">✕</button></h2>
@@ -506,7 +515,7 @@ const TABS = [
 let MGR = { name:'', phones:[] };
 const hasMgr = () => !!(MGR.name || MGR.phones.length || S.items.some(i => ['אלי','מנהל'].includes(String(i.source||'').trim())));
 const isEli = i => ['אלי','מנהל'].includes(String(i.source||'').trim()) || (MGR.name && String(i.name||'').trim() === MGR.name) || MGR.phones.some(p => p && String(i.phone||'').replace(/\D/g,'').endsWith(p));
-let S = { items:[], templates:[], tab:'open', dept:'', cur:null, hist:{}, limit:80 };
+let S = { items:[], templates:[], tab:'open', chan:'', dept:'', cur:null, hist:{}, limit:80 };
 
 /* ---------- server bridge: the page talks to the Apps Script "engine" ---------- */
 const CFG = (() => {
@@ -633,6 +642,36 @@ function searchText(i){
   return i._search;
 }
 const isEvent = i => !!(i.type||'').trim();
+/* channels: every channel has its own list and its own count; '' = everything together. Same rules as the server connector. */
+const CHANS = [['','הכול'],['וואטסאפ','💬 וואטסאפ'],['מייל','📧 מייל'],['שיחות','📞 שיחות'],['פגישות','🤝 פגישות'],['ידני','✍️ ידני']];
+function chanOf(i){
+  if(isEvent(i)) return 'פגישות';
+  const s = String(i.source||'').trim();
+  if(s === 'Outlook' || s === 'Gmail' || /^✉️/.test(String(i.lastMsg||''))) return 'מייל';
+  return s === 'שיחה' ? 'שיחות' : s ? 'ידני' : 'וואטסאפ';
+}
+function goChan(c){ if(c === 'פגישות') return go('agenda'); S.chan = c; go(S.tab === 'agenda' || S.tab === 'meetings' || S.tab === 'reminders' ? 'open' : S.tab); }
+/* transfer to a department, as written in the log by the connector */
+const FOLLOW_DAYS = 3;
+function handOf(i){
+  let h = null;
+  String(i.log||'').split('\n').forEach(l => {
+    const m = /^➡️ (\d\d)\/(\d\d) (\d\d):(\d\d) - (הוכנה העברה|הועבר) ל(.+?): (.*)$/.exec(l);
+    if(m){
+      const n = new Date(), d = new Date(n.getFullYear(), +m[2]-1, +m[1], +m[3], +m[4]);
+      if(d - n > 864e5) d.setFullYear(d.getFullYear()-1);
+      h = {sent: m[5]==='הועבר', dept: m[6], contact: m[7], at: d};
+    } else if(h && /^↩️/.test(l)) h.answered = true;
+  });
+  return h;
+}
+function handTag(i){
+  if(isDone(i)) return '';
+  const h = handOf(i); if(!h || h.answered) return '';
+  if(!h.sent) return `<span class="tag y">➡️ הוכנה העברה ל${esc(h.dept)}</span>`;
+  const days = Math.floor((Date.now()-h.at)/864e5);
+  return days >= FOLLOW_DAYS ? `<span class="tag r">➡️ ${esc(h.dept)}: אין תשובה ${days} ימים</span>` : `<span class="tag y">➡️ הועבר ל${esc(h.dept)}</span>`;
+}
 const whenOf = i => cachedDate(i,'when','_whenDate');
 const isLate = i => isEvent(i) && !isDone(i) && whenOf(i) && whenOf(i) < Date.now();
 const isStale = i => !isDone(i) && !isEvent(i) && lastTouch(i) && (Date.now()-lastTouch(i)) > 7*864e5; // not treated for a week
@@ -764,7 +803,7 @@ function render(){
   const tomorrow = new Date(today.getTime()+864e5);
   const isToday = i => (cachedDate(i,'opened','_openedDate')||0) >= today && !isEvent(i);
   document.getElementById('sOpen').textContent = open.filter(i => !isEvent(i)).length; // meetings/reminders are not inquiries
-  document.getElementById('sUrg').textContent = open.filter(isUrgent).length;
+  document.getElementById('sUrg').textContent = open.filter(i => isUrgent(i) && !isEvent(i)).length;
   document.getElementById('sStale').textContent = open.filter(isStale).length;
   document.getElementById('sToday').textContent = S.items.filter(isToday).length;
   document.getElementById('sAgenda').textContent = open.filter(i => isEvent(i) && whenOf(i) && whenOf(i) < tomorrow).length;
@@ -773,6 +812,10 @@ function render(){
   document.getElementById('nbList').classList.toggle('on', S.tab!=='agenda');
   document.getElementById('nbAgenda').classList.toggle('on', S.tab==='agenda');
 
+  const evTab = ['agenda','meetings','reminders'].includes(S.tab), per = {};
+  open.forEach(i => { const c = chanOf(i); if(c !== 'פגישות' || !staleMeeting(i)) per[c] = (per[c]||0) + 1; });
+  document.getElementById('chans').innerHTML = CHANS.filter(c => c[0] !== 'ידני' || per[c[0]] || S.chan === c[0]).map(c =>
+    `<button class="chan ${(evTab ? 'פגישות' : S.chan)===c[0]?'on':''}" onclick="goChan('${c[0]}')"><b>${c[0] ? per[c[0]]||0 : open.filter(i => !isEvent(i)).length}</b>${c[1]}</button>`).join('');
   document.getElementById('tabs').innerHTML = TABS.filter(t => t.k !== 'eli' || hasMgr()).map(t =>
     `<button class="tab ${S.tab===t.k?'on':''}" onclick="go('${t.k}')">${t.t}</button>`).join('');
   document.getElementById('deptSel').innerHTML = ['', ...DEPTS].map(d =>
@@ -785,7 +828,7 @@ function render(){
       case 'agenda': return isEvent(i) && !isDone(i);
       case 'reminders': return i.type==='תזכורת' && !isDone(i);
       case 'meetings': return i.type==='פגישה' && !isDone(i);
-      case 'urgent': return !isDone(i) && isUrgent(i);
+      case 'urgent': return !isDone(i) && isUrgent(i) && !isEvent(i);
       case 'stale': return isStale(i);
       case 'today': return isToday(i);
       case 'progress': return (i.status||'') === 'בטיפול';
@@ -794,6 +837,7 @@ function render(){
       default: return true;
     }
   });
+  if(S.chan && !evTab) list = list.filter(i => chanOf(i) === S.chan);
   if(S.dept) list = list.filter(i => (i.dept||'אחר') === S.dept);
   if(q) list = list.filter(i => searchText(i).includes(q.toLowerCase()));
   if(S.tab!=='agenda') list.sort((a,b) => (lastTouch(b)||0)-(lastTouch(a)||0)); // newest activity first; untreated ones keep their mark and tab
@@ -828,7 +872,8 @@ function ticketCard(i){
       ${i.kind?`<span class="tag">${esc(i.kind)}</span>`:''}
       ${isStale(i)?'<span class="tag r">⏳ לא טופל שבוע</span>':''}
       <span class="tag ${isDone(i)?'g':(i.status==='בטיפול'?'y':'')}">${esc(i.status||'חדש')}</span>
-      ${i.source==='Gmail'?'<span class="tag">📧 מייל</span>':''}
+      ${!S.chan && !isEvent(i) && chanOf(i)!=='וואטסאפ'?`<span class="tag">${chanOf(i)==='מייל'?'📧 מייל':chanOf(i)==='שיחות'?'📞 שיחה':'✍️ ידני'}</span>`:''}
+      ${handTag(i)}
       ${+i.prev>0?`<span class="tag y">פונה חוזר</span>`:''}
     </div>
     ${quickRow(i)}
@@ -1025,6 +1070,7 @@ function drawDetail(){
       ${i.kind?`<span class="tag">${esc(i.kind)}</span>`:''}
       ${isStale(i)?'<span class="tag r">⏳ לא טופל שבוע</span>':''}
         <span class="tag ${isDone(i)?'g':(i.status==='בטיפול'?'y':'')}">${esc(i.status||'חדש')}</span>
+        ${handTag(i)}
         ${+i.prev>0?`<span class="tag y">פונה חוזר · ${esc(i.prev)}</span>`:''}
       </div>
       <div class="who">${esc(displayName(i))}</div>
@@ -1055,6 +1101,7 @@ function drawDetail(){
       <button onclick="openCmd(S.cur.id)"><b>🎤</b>פקודה קולית</button>
       ${i.email?`<a href="mailto:${esc(i.email)}?body=${encodeURIComponent(i.draft||'')}"><b>✉️</b>מייל</a>`:`<button onclick="const n=document.getElementById('note');n.closest('details').open=true;n.focus()"><b>📝</b>הערה</button>`}
     </div>
+    ${!isDone(i) && !isEvent(i) ? handBlock(i) : ''}
     ${!isDone(i)?`<button class="nrb" onclick="markIrrelevant()">🚫 לא רלוונטי – להעביר לארכיון</button>`:''}
     ${(i.name || phoneOf(i)) && !isEvent(i) ? `<button class="nrb" style="margin-top:8px;color:#a4262c;border-color:#f1c4c7" onclick="blockPerson()">⛔ חסום – לא לקבל ממנו פניות</button>`:''}
 
@@ -1358,6 +1405,68 @@ function sendMail(e){
   window.open('mailto:' + encodeURIComponent(i.email) + '?subject=' + encodeURIComponent(subj) + '&body=' + encodeURIComponent(text), '_blank');
   call('updateItem', i.id, i.row, text!==i.draft?{draft:text}:{}, 'נפתח מייל עם תשובה').then(u => { if(u) Object.assign(i,u); }).catch(()=>{});
 }
+/* ---------- transfer to a department: prepares a message, Ofer sends it himself ---------- */
+function handBlock(i){
+  const h = handOf(i), id = jsq(i.id);
+  const ask = h && !h.sent ? `<div class="qrow three" style="margin-top:8px"><button class="okb" onclick="handMark('${id}','transferred')"><b>✅</b>ההעברה נשלחה</button><button onclick="openTransfer('${id}')"><b>➡️</b>להכין שוב</button></div>`
+    : h && !h.answered ? `<div class="qrow three" style="margin-top:8px"><button class="okb" onclick="handMark('${id}','answered')"><b>↩️</b>התקבלה תשובה</button><button onclick="openTransfer('${id}')"><b>➡️</b>להעביר שוב</button></div>`
+    : `<button class="nrb" onclick="openTransfer('${id}')">➡️ העבר למחלקה</button>`;
+  return ask;
+}
+let TR = null;
+async function openTransfer(id){
+  const i = S.items.find(x => x.id === id) || S.cur; if(!i) return;
+  TR = {id: i.id, depts: []};
+  const el = document.getElementById('trBox');
+  el.innerHTML = '<div class="spin">טוען…</div>';
+  document.getElementById('trSheet').classList.add('open');
+  try{
+    const r = await call('acScreen', 'depts');
+    TR.depts = (r && r.depts) || [];
+    el.innerHTML = `<select id="trDept" onchange="trPick()">${TR.depts.map(d => `<option ${d.dept===i.dept?'selected':''}>${esc(d.dept)}</option>`).join('')}</select><div id="trC"></div><button class="btn" id="trGo" style="width:100%;margin-top:10px" onclick="doTransfer()">הכנת הודעה</button><div id="trRes"></div>`;
+    trPick();
+  }catch(e){ el.innerHTML = '<div class="empty">' + (/UNKNOWN_FUNCTION/.test(String(e.message||e)) ? 'המנוע עוד לא עודכן להעברה למחלקה' : 'לא הצלחתי לטעון. נסה שוב') + '</div>'; }
+}
+function trPick(){
+  const d = TR.depts.find(x => x.dept === document.getElementById('trDept').value) || {};
+  document.getElementById('trRes').innerHTML = '';
+  document.getElementById('trC').innerHTML = d.ready ? `<p class="hint">איש קשר: ${esc(d.name || d.dept)}</p>`
+    : `<p class="hint">אין עדיין איש קשר למחלקה. ממלאים פעם אחת:</p><input id="trN" class="search" placeholder="שם"><input id="trP" class="search" type="tel" placeholder="טלפון" style="margin-top:6px"><input id="trM" class="search" type="email" dir="ltr" placeholder="מייל (לא חובה)" style="margin-top:6px">`;
+}
+async function doTransfer(){
+  const b = document.getElementById('trGo'), res = document.getElementById('trRes'), dept = document.getElementById('trDept').value, n = document.getElementById('trN');
+  b.disabled = true; res.innerHTML = '<div class="spin">מנסח…</div>';
+  try{
+    if(n){
+      const c = await call('acScreen', 'contact', {dept, name: n.value.trim(), phone: document.getElementById('trP').value.trim(), email: document.getElementById('trM').value.trim()});
+      if(!n.value.trim() || c.error){ res.innerHTML = '<div class="empty">' + esc(c.message || 'צריך שם') + '</div>'; b.disabled = false; return; }
+      const d = TR.depts.find(x => x.dept === dept); d.ready = true; d.name = n.value.trim(); trPick();
+    }
+    const r = await call('acScreen', 'transfer', {who: TR.id, dept});
+    if(r.error){ res.innerHTML = '<div class="empty">' + esc(r.message) + '</div>'; b.disabled = false; return; }
+    const i = S.items.find(x => x.id === TR.id); if(i && r.item) Object.assign(i, r.item);
+    TR.out = r.device[0];
+    res.innerHTML = `<textarea id="trText" rows="8" style="margin-top:10px">${esc(TR.out.params.text)}</textarea><a class="btn wa" id="trSend" style="display:block;text-align:center;margin-top:8px" href="#" onclick="trOpen(event)">${TR.out.action==='email'?'✉️ פתח במייל':'💬 פתח בוואטסאפ'}</a><button class="btn ghost" style="width:100%;margin-top:8px" onclick="handMark('${jsq(TR.id)}','transferred')">✅ שלחתי</button>`;
+    b.style.display = 'none';
+    if(S.cur && S.cur.id === TR.id) drawDetail();
+    render();
+  }catch(e){ res.innerHTML = '<div class="empty">לא הצלחתי להכין. נסה שוב</div>'; b.disabled = false; }
+}
+function trOpen(e){
+  e.preventDefault();
+  const p = TR.out.params, t = document.getElementById('trText').value;
+  const url = TR.out.action === 'email' ? 'mailto:' + p.to + '?subject=' + encodeURIComponent(p.subject) + '&body=' + encodeURIComponent(t) : waUrl(digits(p.number), t);
+  IS_ANDROID || TR.out.action === 'email' ? (location.href = url) : window.open(url, '_blank');
+}
+async function handMark(id, kind){
+  try{
+    const r = await call('acScreen', 'record', {id, kind, at: Date.now()});
+    if(r.error) return toast(r.message);
+    const i = S.items.find(x => x.id === id); if(i && r.item) Object.assign(i, r.item);
+    closeSheet('trSheet'); if(S.cur && S.cur.id === id) drawDetail(); render(); toast(kind === 'answered' ? 'נרשמה תשובה ✓' : 'נרשם: הועבר ✓');
+  }catch(e){ toast('לא נשמר. נסה שוב'); }
+}
+
 async function sendWa(e){
   e.preventDefault();
   const i = S.cur, text = document.getElementById('draft').value;
@@ -1617,7 +1726,12 @@ const DEMO = {
   rescheduleEvent: (id,r,w) => ({when: w.replace(/(\d+)-(\d+)-(\d+)T/,'$3/$2/$1 ')}),
   searchContacts: (q) => [{name:'נועה לדוגמה',phone:'0500000005'},{name:'נועה בדיקה',phone:'0500000006'}].filter(c => c.name.includes(q.trim()) || c.phone.includes(q.replace(/\D/g,''))),
   getWaQueue: () => [{row:2,name:'דוד ניסיון',phone:'0500000004',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]}],
-  markWaSent: () => true
+  markWaSent: () => true,
+  acScreen: (w,p) => w==='depts' ? {depts: DEPTS.map((d,k) => ({dept:d, name:k?'':'דנה לדוגמה', ready:!k}))} : w==='contact' ? {message:'ok'} : (() => {
+    const i = {...S.items.find(x => x.id === (p.who||p.id))}, d = new Date(), z = n => String(n).padStart(2,'0'), t = `${z(d.getDate())}/${z(d.getMonth()+1)} ${z(d.getHours())}:${z(d.getMinutes())} - `;
+    i.log = (i.log ? i.log + '\n' : '') + (w==='transfer' ? `➡️ ${t}הוכנה העברה ל${p.dept}: דנה לדוגמה, וואטסאפ` : p.kind==='answered' ? `↩️ ${t}התקבלה תשובה` : `➡️ ${t}הועבר ל${handOf(i).dept}: ${handOf(i).contact}`);
+    return {item: i, message:'', device:[{action:'whatsapp', params:{number:'0500000007', text:'שלום דנה,\nנבקש לטפל בפנייה.'}}]};
+  })()
 };
 
 load();
