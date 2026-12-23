@@ -154,6 +154,13 @@
   .hero{background:#fff;margin:12px 16px;border-radius:18px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.05)}
   .hero .who{font-size:23px;font-weight:800;margin-top:6px}
   .hero .ph{font-size:15px;color:var(--muted);margin-top:2px}
+  .lastl{font-size:14.5px;color:#4a5468;margin:0 0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .advl{font-size:14.5px;line-height:1.4;color:#26324a;background:#eef3fc;border-radius:9px;padding:6px 9px;margin:0 0 8px}
+  .advbar{width:100%;margin:4px 0 8px}
+  .block.adv{background:#eef3fc;border-radius:12px;padding:10px 12px}
+  .advn{font-size:15px;color:#3a4556;margin-top:6px;line-height:1.45}
+  .advb{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .advb .btn{flex:1 1 44%;font-size:15px;padding:10px 8px}
   .block{margin-top:14px}
   .block h3{font-size:14px;color:var(--muted);margin:0 0 5px;font-weight:700}
   .block p{font-size:17px;line-height:1.55;margin:0;white-space:pre-wrap}
@@ -775,6 +782,7 @@ async function load(){
     if (curId && S.items.some(i => i.id === curId)) { S.cur = S.items.find(i => i.id === curId); drawDetail(); }
     setTimeout(() => {
       loadWaQueue();
+      loadAdvice('', 5);
       call('getLastReport').then(r => {
         const el = document.getElementById('report');
         if(r && r.text){ el.style.display='block'; el.innerHTML = '🤖 <b>דוח העוזר האחרון</b> (' + esc(r.date) + '): ' + esc(r.text); }
@@ -855,8 +863,11 @@ function render(){
   const el = document.getElementById('list');
   if(S.tab==='agenda' || S.tab==='reminders' || S.tab==='meetings'){ renderAgenda(el, list); return; }
   if(S.tab==='eli'){ el.innerHTML = '<button class="btn" style="width:100%;margin:4px 0 6px;background:var(--bad)" onclick="openEliTask()">➕ משימה חדשה מ' + esc(MGR.name || 'המנהל') + '</button>' + (list.length ? list.slice(0,S.limit).map(ticketCard).join('') + moreButton(list) : '<div class="empty">אין משימות פתוחות מ' + esc(MGR.name || 'המנהל') + '</div>'); return; }
-  if(!list.length){ el.innerHTML = '<div class="empty">אין פניות להצגה 🎉</div>'; return; }
-  el.innerHTML = list.slice(0,S.limit).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('') + moreButton(list);
+  const closable = list.filter(canClose);
+  if(ADV_ONLY) list = closable;
+  const advBar = closable.length || ADV_ONLY ? `<button class="btn ghost advbar" onclick="ADV_ONLY=!ADV_ONLY;render()">${ADV_ONLY?'↩️ חזרה לכל הפניות':'🤖 '+closable.length+(closable.length===1?' פנייה שאפשר לסגור':' פניות שאפשר לסגור')}</button>` : '';
+  if(!list.length){ el.innerHTML = advBar + '<div class="empty">אין פניות להצגה 🎉</div>'; return; }
+  el.innerHTML = advBar + list.slice(0,S.limit).map(i => isEvent(i) ? evCard(i) : ticketCard(i)).join('') + moreButton(list);
 }
 function ticketCard(i){
   const cls = isDone(i) ? 'done' : isUrgent(i) ? 'urgent' : isStale(i) ? 'stale' : '';
@@ -864,6 +875,7 @@ function ticketCard(i){
   return `<div class="card ${cls} ${S.cur&&S.cur.id===i.id?'sel':''}" onclick="openItem('${id}')">
     <div class="row1"><div class="name">${isUrgent(i)?'🔴 ':''}${esc(displayName(i))}</div><div class="age">${ageText(lastTouch(i))}</div></div>
     <div class="sum">${esc(i.summary || i.lastMsg)}</div>
+    ${lastLine(i)}${adviceLine(i)}
     ${(i._more||[]).slice(0,3).map(o => `<div class="more">➕ ${esc(String(o.summary||o.lastMsg||'').slice(0,70))} · ${esc(o.status||'חדש')}</div>`).join('')}
     ${i.task && !isDone(i) ? `<div class="todo">➡️ ${esc(String(i.task).split('\n')[0])}</div>` : ''}
     <div class="tags">
@@ -878,6 +890,47 @@ function ticketCard(i){
     </div>
     ${quickRow(i)}
   </div>`;
+}
+/* ---------- last message + "what is going on" suggestion ---------- */
+let ADV = {}, ADV_ONLY = false;
+const ADV_NEXT = {'סגירה':'אפשר לסגור','המשך':'להמשיך טיפול','תשובה':'מחכה לתשובה שלך','המתנה':'להמתין'};
+const hasLast = i => !!i.lastMsg && String(i.lastMsg).trim() !== String(i.summary||'').trim();
+const adviceOf = i => { const a = !isDone(i) && ADV[i.id]; return a && a.choice !== 'לא נכון' ? a : null; };
+const canClose = i => { const a = adviceOf(i); return !!a && a.next === 'סגירה' && !a.choice; };
+function lastLine(i){ return hasLast(i) && !isEvent(i) ? `<div class="lastl">✉️ ${esc(String(i.lastMsg).replace(/\s+/g,' ').slice(0,140))}</div>` : ''; }
+function adviceLine(i){ const a = adviceOf(i); return a ? `<div class="advl"><b>🤖 ${ADV_NEXT[a.next]||''}</b> · ${esc(a.state)}</div>` : ''; }
+function adviceBlock(i){
+  const a = adviceOf(i); if(!a) return '';
+  return `<div class="block adv" id="advBlock"><h3>🤖 מה קורה עם הפנייה</h3><p>${esc(a.state)}</p>
+    <div class="advn">הצעה: <b>${ADV_NEXT[a.next]||''}</b>${a.why?' · '+esc(a.why):''}</div>
+    ${a.choice?`<div class="advn">בחרת: ${esc(a.choice)}</div>`:`<div class="advb">
+      <button class="btn" onclick="takeAdvice('סגירה')">✅ לסגור</button>
+      <button class="btn ghost" onclick="takeAdvice('המשך')">⏳ להמשיך טיפול</button>
+      ${a.text?`<button class="btn ghost" onclick="takeAdvice('תשובה')">✍️ להכניס את הנוסח</button>`:''}
+      <button class="btn ghost" onclick="takeAdvice('לא נכון')">לא נכון</button></div>`}
+    ${a.text?`<div class="advn">נוסח מוצע: ${esc(a.text)}</div>`:''}</div>`;
+}
+async function takeAdvice(choice){
+  const i = S.cur, a = i && ADV[i.id]; if(!a) return;
+  a.choice = choice;
+  call('acScreen','advised',{id:i.id, choice}).catch(()=>{});
+  if(choice==='סגירה') return setStatus('טופל');
+  if(choice==='המשך') return save({status:'בטיפול'}, 'המשך טיפול לפי הצעה', 'נשאר בטיפול ✓');
+  drawDetail(); render();
+  if(choice==='תשובה'){ const d=document.getElementById('draft'); d.value=a.text; d.scrollIntoView({behavior:'smooth',block:'center'}); toast('הנוסח בתיבה. אפשר לתקן ולשלוח'); }
+}
+async function loadAdvice(id, left){
+  try{
+    const r = await call('acScreen','advice', id?{id}:{});
+    if(!r || !r.advice) return;               // an older engine: the list simply stays without suggestions
+    if(id) Object.assign(ADV, r.advice); else ADV = r.advice;
+    render();
+    if(S.cur && ADV[S.cur.id]) showAdvice(S.cur);
+    if(!id && r.more>0 && left>0) loadAdvice('', left-1);
+  }catch(e){}
+}
+function showAdvice(i){ // only this block, so a reply being typed is not lost
+  const el = document.getElementById('advSlot'); if(el) el.innerHTML = adviceBlock(i);
 }
 function quickRow(i){
   if(isDone(i)) return '';
@@ -1032,6 +1085,7 @@ function openItem(id, record){
   S.cur = S.items.find(i => i.id === id);
   if(!S.cur) return;
   drawDetail();
+  if(!isEvent(S.cur) && !isDone(S.cur) && !ADV[S.cur.id]) loadAdvice(S.cur.id);
   if(!isEvent(S.cur) && personKey(S.cur)) loadPersonHistory(S.cur);
   document.getElementById('detail').classList.add('open');
   if(WIDE()){ document.getElementById('detail').scrollTop = 0; render(); }
@@ -1077,6 +1131,7 @@ function drawDetail(){
       ${ph?`<div class="ph" dir="ltr" style="text-align:right">${esc(ph)}</div>`:''}
       <div class="block"><h3>${isEvent(i)?'📌 נושא':'💬 מה רוצים'}</h3><p>${esc(i.summary || i.lastMsg || '—')}</p></div>
       ${showLast?`<div class="block last"><h3>✉️ הודעה אחרונה · ${ageText(lastTouch(i))}</h3><p>${esc(i.lastMsg)}</p></div>`:''}
+      ${isEvent(i)?'':`<div id="advSlot">${adviceBlock(i)}</div>`}
       ${i.task?`<div class="block todo"><h3>➡️ מה לעשות</h3><p>${esc(i.task)}</p></div>`:''}
     </div>
 
@@ -1727,7 +1782,7 @@ const DEMO = {
   searchContacts: (q) => [{name:'נועה לדוגמה',phone:'0500000005'},{name:'נועה בדיקה',phone:'0500000006'}].filter(c => c.name.includes(q.trim()) || c.phone.includes(q.replace(/\D/g,''))),
   getWaQueue: () => [{row:2,name:'דוד ניסיון',phone:'0500000004',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]}],
   markWaSent: () => true,
-  acScreen: (w,p) => w==='depts' ? {depts: DEPTS.map((d,k) => ({dept:d, name:k?'':'דנה לדוגמה', ready:!k}))} : w==='contact' ? {message:'ok'} : (() => {
+  acScreen: (w,p) => w==='advice' ? {advice:{'P-2':{next:'סגירה',state:'ההסעה סודרה והפונה הודה',why:'אין עוד בקשה פתוחה',text:'שמח שהסתדר, יום טוב',choice:''}},more:0} : w==='advised' ? {message:'נרשם'} : w==='depts' ? {depts: DEPTS.map((d,k) => ({dept:d, name:k?'':'דנה לדוגמה', ready:!k}))} : w==='contact' ? {message:'ok'} : (() => {
     const i = {...S.items.find(x => x.id === (p.who||p.id))}, d = new Date(), z = n => String(n).padStart(2,'0'), t = `${z(d.getDate())}/${z(d.getMonth()+1)} ${z(d.getHours())}:${z(d.getMinutes())} - `;
     i.log = (i.log ? i.log + '\n' : '') + (w==='transfer' ? `➡️ ${t}הוכנה העברה ל${p.dept}: דנה לדוגמה, וואטסאפ` : p.kind==='answered' ? `↩️ ${t}התקבלה תשובה` : `➡️ ${t}הועבר ל${handOf(i).dept}: ${handOf(i).contact}`);
     return {item: i, message:'', device:[{action:'whatsapp', params:{number:'0500000007', text:'שלום דנה,\nנבקש לטפל בפנייה.'}}]};
