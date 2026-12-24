@@ -139,6 +139,8 @@
   .qa .q-call{background:var(--chip);color:var(--brand)}
   .qa .q-ok{background:#e3f5ec;color:var(--ok)}
   .qa .q-nr{flex:0 0 64px;background:#f1f2f5;color:#6b7686;font-size:13px;flex-direction:column;gap:0;line-height:1.1}
+  .qa .q-del{flex:0 0 56px;background:#fdecee;color:#a4262c;font-size:13px;flex-direction:column;gap:0;line-height:1.1}
+  .qa.solo .q-del{flex:0 0 auto;padding:0 16px;flex-direction:row;gap:5px;min-height:40px;margin-inline-start:auto}
   nav.bottom{position:fixed;bottom:0;left:0;right:0;height:70px;background:#fff;border-top:1px solid var(--line);display:flex;z-index:9;box-shadow:0 -3px 12px rgba(0,0,0,.07)}
   nav.bottom button{flex:1;border:0;background:none;font-size:12.5px;color:var(--muted);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-family:inherit}
   nav.bottom button b{font-size:23px;font-weight:400;line-height:1}
@@ -932,15 +934,17 @@ async function loadAdvice(id, left){
 function showAdvice(i){ // only this block, so a reply being typed is not lost
   const el = document.getElementById('advSlot'); if(el) el.innerHTML = adviceBlock(i);
 }
+const delBtn = id => `<button class="q-del" onclick="deleteItem('${id}')" title="מחק">🗑️<span>מחק</span></button>`;
 function quickRow(i){
-  if(isDone(i)) return '';
   const id = jsq(i.id), ph = phoneOf(i);
+  if(isDone(i)) return `<div class="qa solo" onclick="event.stopPropagation()">${delBtn(id)}</div>`;
   return `<div class="qa" onclick="event.stopPropagation()">
     ${(!ph && i.email) ? `<a class="q-call" href="mailto:${esc(i.email)}?body=${encodeURIComponent(i.draft||'')}" onclick="logQuick('${id}','נפתח מייל מהרשימה')">✉️ מייל</a>` :
       `<a class="q-wa" target="_blank" href="${esc(waLink(i, i.draft||''))}" onclick="logQuick('${id}','נפתח וואטסאפ מהרשימה')">💬 וואטסאפ</a>`}
     ${ph?`<a class="q-call" href="tel:+${esc(digits(ph))}" onclick="logQuick('${id}','חיוג מהרשימה')">📞 חיוג</a>`:''}
     <button class="q-ok" onclick="quickDone('${id}')">✅ טופל</button>
     <button class="q-nr" onclick="markIrrelevant('${id}')" title="לא רלוונטי – לארכיון">🚫<span>לא רלוונטי</span></button>
+    ${delBtn(id)}
   </div>`;
 }
 function logQuick(id, note){
@@ -994,7 +998,8 @@ function evCard(i){
     <div class="row1"><div class="name">${i.type==='תזכורת'?'⏰':'🤝'} ${esc(evTitle(i))}</div><div class="when">${esc(whenText(i))}</div></div>
     ${i.name?`<div class="sum">עם ${esc(i.name)}</div>`:''}
     <div class="tags"><span class="tag p">${esc(i.type)}</span>${isLate(i)&&!needsSummary(i)?'<span class="tag r">עבר המועד</span>':''}${i.msum?'<span class="tag g">📝 יש סיכום</span>':''}</div>
-    ${needsSummary(i)?`<button class="btn" style="width:100%;margin-top:8px;background:var(--bad)" onclick="event.stopPropagation();openItem('${jsq(i.id)}',true)">🎙️ הפגישה הסתיימה – הקלט סיכום</button>`:''}</div>`;
+    ${needsSummary(i)?`<button class="btn" style="width:100%;margin-top:8px;background:var(--bad)" onclick="event.stopPropagation();openItem('${jsq(i.id)}',true)">🎙️ הפגישה הסתיימה – הקלט סיכום</button>`:''}
+    <div class="qa solo" onclick="event.stopPropagation()">${delBtn(jsq(i.id))}</div></div>`;
 }
 function renderAgenda(el, list){
   list.sort((a,b) => (whenOf(a)||0) - (whenOf(b)||0));
@@ -1436,14 +1441,14 @@ async function markIrrelevant(id){
 }
 /* delete a ticket / meeting / reminder (24/12/2026): the row moves to the 'נמחקו' tab in the sheet,
    a meeting or reminder is removed from Google Calendar too, and 'בטל' brings it back. */
-async function deleteItem(){
-  const i = S.cur; if(!i) return;
+async function deleteItem(id){
+  const i = id ? S.items.find(x => x.id === id) : S.cur; if(!i) return;
   const what = i.type==='פגישה' ? 'הפגישה' : i.type==='תזכורת' ? 'התזכורת' : 'הפנייה';
   const title = isEvent(i) ? evTitle(i) : displayName(i) + (i.summary ? ' – ' + String(i.summary).slice(0,60) : '');
   if(!confirm('למחוק את ' + what + '?\n\n' + title + '\n\n' + (isEvent(i) ? 'היא תימחק גם מיומן Google. ' : '') + 'אפשר לשחזר אותה מלשונית "נמחקו" בגיליון.')) return;
   const idx = S.items.indexOf(i);
   S.items = S.items.filter(x => x !== i);
-  closeItem(); render();
+  if(S.cur && S.cur.id === i.id) closeItem(); else render();
   toast('🗑️ מוחק…', '', null, 30000);
   let r;
   try{ r = await call('acScreen', 'delete', {id: i.id, row: i.row}); }
