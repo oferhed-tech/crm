@@ -11,7 +11,8 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Assistant:wght@300;400;600;700;800&family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link href="../crm/topics.css?v=1" rel="stylesheet">
 <title>CRM פניות</title>
 <style>
   :root{
@@ -550,7 +551,7 @@ async function call(fn, ...args){
   if (!CFG.api || !CFG.k) { showSetup(); throw new Error('NOT_SET_UP'); }
   // Retry reads only. Retrying a write could create a duplicate ticket/message.
   const attempts = READ_ONLY_CALLS.has(fn) ? 3 : 1;
-  const timeoutMs = /^(audio|runCommand|summarize)/.test(fn) ? 120000 : (fn === 'getData' ? 90000 : 30000);
+  const timeoutMs = /^(audio|runCommand|summarize|acScreen)/.test(fn) ? 120000 : (fn === 'getData' ? 90000 : 30000);
   let lastError;
   for (let attempt = 0; attempt < attempts; attempt++){
     const ctl = new AbortController();
@@ -1820,6 +1821,9 @@ const DEMO = {
   })()
 };
 
+</script>
+<script src="../crm/topics.js?v=1"></script>
+<script>
 load();
 // shortcut: ...crm/?mic opens the voice-command screen and starts the microphone
 // shortcut: ...crm/?wa opens "WhatsApp to any contact"
