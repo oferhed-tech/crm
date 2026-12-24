@@ -1159,6 +1159,7 @@ function drawDetail(){
     ${!isDone(i) && !isEvent(i) ? handBlock(i) : ''}
     ${!isDone(i)?`<button class="nrb" onclick="markIrrelevant()">🚫 לא רלוונטי – להעביר לארכיון</button>`:''}
     ${(i.name || phoneOf(i)) && !isEvent(i) ? `<button class="nrb" style="margin-top:8px;color:#a4262c;border-color:#f1c4c7" onclick="blockPerson()">⛔ חסום – לא לקבל ממנו פניות</button>`:''}
+    <button class="nrb" style="margin-top:8px;color:#a4262c;border-color:#f1c4c7" onclick="deleteItem()">🗑️ מחק ${i.type==='פגישה'?'את הפגישה':i.type==='תזכורת'?'את התזכורת':'את הפנייה'}</button>
 
     ${!isEvent(i) && personKey(i) ? `<details class="sec" open id="personSec"><summary>📂 כל הפניות של הפונה</summary><div class="plist" id="personList">${personRows(i)}</div><div class="plist" id="personArch" style="margin-top:8px"><div class="hint">טוען פניות קודמות מהארכיון…</div></div></details>` : ''}
 
@@ -1432,6 +1433,31 @@ async function markIrrelevant(id){
   }, 6000);
   try{ await call('updateItem', i.id, i.row, {status:'לא רלוונטי'}, 'סטטוס: לא רלוונטי'); }
   catch(e){ S.items.splice(Math.max(idx,0), 0, i); render(); toast('שגיאה: ' + (e.message||e)); }
+}
+/* delete a ticket / meeting / reminder (24/12/2026): the row moves to the 'נמחקו' tab in the sheet,
+   a meeting or reminder is removed from Google Calendar too, and 'בטל' brings it back. */
+async function deleteItem(){
+  const i = S.cur; if(!i) return;
+  const what = i.type==='פגישה' ? 'הפגישה' : i.type==='תזכורת' ? 'התזכורת' : 'הפנייה';
+  const title = isEvent(i) ? evTitle(i) : displayName(i) + (i.summary ? ' – ' + String(i.summary).slice(0,60) : '');
+  if(!confirm('למחוק את ' + what + '?\n\n' + title + '\n\n' + (isEvent(i) ? 'היא תימחק גם מיומן Google. ' : '') + 'אפשר לשחזר אותה מלשונית "נמחקו" בגיליון.')) return;
+  const idx = S.items.indexOf(i);
+  S.items = S.items.filter(x => x !== i);
+  closeItem(); render();
+  toast('🗑️ מוחק…', '', null, 30000);
+  let r;
+  try{ r = await call('acScreen', 'delete', {id: i.id, row: i.row}); }
+  catch(e){ r = {error: 'x', message: 'שגיאה: ' + (e.message||e)}; }
+  if(r && r.error){ S.items.splice(Math.max(idx,0), 0, i); render(); toast(r.message || 'לא נמחק'); return; }
+  const group = r && r.data && r.data.group;
+  toast('🗑️ ' + what + ' נמחקה', group ? 'בטל' : '', async () => {
+    toast('מחזיר…', '', null, 30000);
+    try{
+      const b = await call('acScreen', 'restore', {group});
+      if(b && b.error){ toast(b.message || 'לא הוחזר'); return; }
+      toast('הוחזר ↩️'); load();
+    }catch(e){ toast('שגיאה: ' + (e.message||e)); }
+  }, 8000);
 }
 async function blockPerson(){
   const i = S.cur; if(!i) return;
@@ -1782,7 +1808,7 @@ const DEMO = {
   searchContacts: (q) => [{name:'נועה לדוגמה',phone:'0500000005'},{name:'נועה בדיקה',phone:'0500000006'}].filter(c => c.name.includes(q.trim()) || c.phone.includes(q.replace(/\D/g,''))),
   getWaQueue: () => [{row:2,name:'דוד ניסיון',phone:'0500000004',text:'היי דוד, האולם פנוי ביום חמישי.',options:[]}],
   markWaSent: () => true,
-  acScreen: (w,p) => w==='advice' ? {advice:{'P-2':{next:'סגירה',state:'ההסעה סודרה והפונה הודה',why:'אין עוד בקשה פתוחה',text:'שמח שהסתדר, יום טוב',choice:''}},more:0} : w==='advised' ? {message:'נרשם'} : w==='depts' ? {depts: DEPTS.map((d,k) => ({dept:d, name:k?'':'דנה לדוגמה', ready:!k}))} : w==='contact' ? {message:'ok'} : (() => {
+  acScreen: (w,p) => w==='delete' ? {message:'נמחק', data:{id:p.id, group:'demo'}} : w==='restore' ? {message:'הוחזר'} : w==='advice' ? {advice:{'P-2':{next:'סגירה',state:'ההסעה סודרה והפונה הודה',why:'אין עוד בקשה פתוחה',text:'שמח שהסתדר, יום טוב',choice:''}},more:0} : w==='advised' ? {message:'נרשם'} : w==='depts' ? {depts: DEPTS.map((d,k) => ({dept:d, name:k?'':'דנה לדוגמה', ready:!k}))} : w==='contact' ? {message:'ok'} : (() => {
     const i = {...S.items.find(x => x.id === (p.who||p.id))}, d = new Date(), z = n => String(n).padStart(2,'0'), t = `${z(d.getDate())}/${z(d.getMonth()+1)} ${z(d.getHours())}:${z(d.getMinutes())} - `;
     i.log = (i.log ? i.log + '\n' : '') + (w==='transfer' ? `➡️ ${t}הוכנה העברה ל${p.dept}: דנה לדוגמה, וואטסאפ` : p.kind==='answered' ? `↩️ ${t}התקבלה תשובה` : `➡️ ${t}הועבר ל${handOf(i).dept}: ${handOf(i).contact}`);
     return {item: i, message:'', device:[{action:'whatsapp', params:{number:'0500000007', text:'שלום דנה,\nנבקש לטפל בפנייה.'}}]};
