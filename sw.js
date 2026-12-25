@@ -1,6 +1,6 @@
 // App-shell cache only. CRM data/API responses are never cached.
-const CACHE = 'crm-shell-v4';
-const SHELL = ['./', './index.html', './topics.js?v=1', './topics.css?v=1', './manifest.json', './icon-192.png', './icon-512.png'];
+const CACHE = 'crm-shell-v5';
+const SHELL = ['./', './index.html', './topics.js?v=2', './topics.css?v=2', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));

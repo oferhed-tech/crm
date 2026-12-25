@@ -3,11 +3,12 @@
 'use strict';
 const TP = { on: false, tab: 'people', f: 'פתוחים', q: '', key: '', view: 'topics', state: {}, late: {}, depts: [], groups: [], talk: {}, pending: {}, at: 0, thinking: false, left: 12, failed: '' };
 const TP_PFX = typeof PFX === 'undefined' ? 'crm_' : PFX; // each address keeps its own
-const TP_FLAG = TP_PFX + 'topics', TP_CACHE = TP_PFX + 'topics_cache_v1', TP_SEEN = TP_PFX + 'topics_seen';
+const TP_FLAG = TP_PFX + 'topics', TP_CACHE = TP_PFX + 'topics_cache_v2', TP_SEEN = TP_PFX + 'topics_seen';
 const $t = id => document.getElementById(id);
 const tpWide = () => innerWidth >= 900;
 const tpStore = (k, v) => { try{ v === undefined ? localStorage.removeItem(k) : localStorage.setItem(k, v); }catch(e){} };
 const tpRead = k => { try{ return JSON.parse(localStorage.getItem(k) || 'null'); }catch(e){ return null; } };
+tpStore(TP_PFX + 'topics_cache_v1'); // the first version kept dates in a form that could not be read back
 let TP_SAW = tpRead(TP_SEEN) || {};
 
 /* ---------- loading ---------- */
@@ -26,7 +27,9 @@ load = async function(){
   }
   tpTurn(true);
   const c = !TP.at && !DEMO_MODE && tpRead(TP_CACHE);
-  if(c && c.api === CFG.api && Date.now() - c.at < 12 * 36e5) tpApply(c.data, true); else if(!TP.at) tpDraw();
+  let shown = false;
+  if(c && c.api === CFG.api && Date.now() - c.at < 12 * 36e5) try{ tpApply(c.data, true); shown = true; }catch(e){ console.error(e); tpStore(TP_CACHE); } // a saved copy must never stop the screen from opening
+  if(!shown && !TP.at) tpDraw();
   try{
     const d = await tpFetch();
     if(!d){ tpStore(TP_FLAG); tpTurn(false); return tpOldLoad(); }
@@ -46,7 +49,7 @@ function tpApply(d, cached){
   TP.state = d.state || {}; TP.late = d.late || {}; TP.depts = d.depts || []; TP.groups = d.groups || []; WA_Q = d.queue || [];
   if(cached){ TP.cached = true; return tpDraw(); }
   TP.cached = false; TP.at = Date.now();
-  if(!DEMO_MODE) tpStore(TP_CACHE, JSON.stringify({ at: Date.now(), api: CFG.api, data: { ...d, items: d.items.filter(i => !isDone(i) && !isNR(i)) } }));
+  if(!DEMO_MODE) tpStore(TP_CACHE, JSON.stringify({ at: Date.now(), api: CFG.api, data: { ...d, items: d.items.filter(i => !isDone(i) && !isNR(i)) } }, (k, v) => k[0] === '_' ? undefined : v));
   if(cur){ S.cur = S.items.find(i => i.id === cur) || S.cur; }
   tpDraw(); checkDue();
   if(!OPENED_FROM_LINK && OPEN_ID){ const i = S.items.find(x => x.id === OPEN_ID); if(i){ OPENED_FROM_LINK = true; isEvent(i) ? openItem(i.id) : tpGo(tpKey(i)); } }
