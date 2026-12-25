@@ -199,12 +199,15 @@ object Fs {
         val days: Int, val auto: Boolean, val order: Int
     )
 
-    /** The 14 real departments of the current CRM (without אישי / לא רלוונטי / אחר). */
+    /** The departments of the current CRM's "מחלקות" tab (without אישי / לא רלוונטי / אחר). */
     val DEFAULT_DEPTS = listOf(
         "חינוך", "תפו\"ס", "ארנונה וגבייה", "חניה ותחבורה", "הנדסה ובנייה", "תשתיות",
         "תברואה וסביבה", "גינון", "רווחה", "פיקוח וביטחון", "תרבות קהילה וספורט",
-        "דת ובתי כנסת", "עסקים ורישוי", "מנהל"
+        "דת ובתי כנסת", "עסקים ורישוי", "מנהל", "לשכה"
     )
+
+    /** Names added to DEFAULT_DEPTS after the first version; added once to an existing list. */
+    private val ADDED_V2 = listOf("לשכה")
 
     private fun deptFields(d: Dept) = JSONObject()
         .put("name", str(d.name)).put("contact", str(d.contact)).put("phone", str(d.phone))
@@ -230,6 +233,20 @@ object Fs {
                 out.add(Dept(d.getString("name").substringAfterLast('/'), s("name"), s("contact"), s("phone"),
                     n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order")))
             }
+            if (out.isNotEmpty() && !prefs(c).getBoolean("seededV2", false)) {
+                val writes = JSONArray()
+                var order = (out.maxOfOrNull { it.order } ?: 0) + 1
+                for (name in ADDED_V2) {
+                    if (out.any { it.name == name }) continue
+                    val d = Dept(newId(), name, "", "", 3, false, order++)
+                    writes.put(JSONObject().put("update", JSONObject()
+                        .put("name", "$DB/departments/${d.id}").put("fields", deptFields(d))))
+                    out.add(d)
+                }
+                if (writes.length() == 0 || http("POST", "$BASE:commit",
+                        JSONObject().put("writes", writes).toString(), tok).code in 200..299)
+                    prefs(c).edit().putBoolean("seededV2", true).apply()
+            }
             if (out.isEmpty() && !prefs(c).getBoolean("seeded", false)) {
                 val writes = JSONArray()
                 DEFAULT_DEPTS.forEachIndexed { i, name ->
@@ -240,7 +257,7 @@ object Fs {
                 }
                 val w = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
                 if (w.code !in 200..299) return null
-                prefs(c).edit().putBoolean("seeded", true).apply()
+                prefs(c).edit().putBoolean("seeded", true).putBoolean("seededV2", true).apply()
             }
             out.sortedWith(compareBy({ it.order }, { it.name }))
         } catch (e: Exception) { null }
