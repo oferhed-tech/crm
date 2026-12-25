@@ -28,9 +28,9 @@ object Fs {
 
     fun uid(c: Context): String = prefs(c).getString("uid", "") ?: ""
 
-    private class Resp(val code: Int, val body: String)
+    class Resp(val code: Int, val body: String)
 
-    private fun http(method: String, url: String, body: String?, token: String?, form: Boolean = false): Resp {
+    fun http(method: String, url: String, body: String?, token: String?, form: Boolean = false): Resp {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 15000
@@ -87,7 +87,7 @@ object Fs {
         return f.format(Date(ms))
     }
 
-    private fun str(v: String) = JSONObject().put("stringValue", v)
+    fun str(v: String) = JSONObject().put("stringValue", v)
 
     /** Queue a message (kept on the phone until Firebase accepts it), then try to send all. */
     fun add(c: Context, sender: String, text: String, pkg: String, at: Long) {
@@ -191,4 +191,69 @@ object Fs {
             out
         } catch (e: Exception) { null }
     }
+
+    // ---------- Stage 2: departments ----------
+
+    data class Dept(
+        val id: String, val name: String, val contact: String, val phone: String,
+        val days: Int, val auto: Boolean, val order: Int
+    )
+
+    /** The 14 real departments of the current CRM (without אישי / לא רלוונטי / אחר). */
+    val DEFAULT_DEPTS = listOf(
+        "חינוך", "תפו\"ס", "ארנונה וגבייה", "חניה ותחבורה", "הנדסה ובנייה", "תשתיות",
+        "תברואה וסביבה", "גינון", "רווחה", "פיקוח וביטחון", "תרבות קהילה וספורט",
+        "דת ובתי כנסת", "עסקים ורישוי", "מנהל"
+    )
+
+    private fun deptFields(d: Dept) = JSONObject()
+        .put("name", str(d.name)).put("contact", str(d.contact)).put("phone", str(d.phone))
+        .put("days", JSONObject().put("integerValue", d.days.toString()))
+        .put("auto", JSONObject().put("booleanValue", d.auto))
+        .put("order", JSONObject().put("integerValue", d.order.toString()))
+
+    fun newId(): String = sha(System.nanoTime().toString() + Math.random())
+
+    /** All departments, sorted. On the very first run the list is filled with the 14 departments. */
+    fun depts(c: Context): List<Dept>? {
+        return try {
+            val tok = token(c) ?: return null
+            val r = http("GET", "$BASE/departments?pageSize=200", null, tok)
+            if (r.code !in 200..299) return null
+            val out = mutableListOf<Dept>()
+            val docs = JSONObject(r.body).optJSONArray("documents") ?: JSONArray()
+            for (i in 0 until docs.length()) {
+                val d = docs.getJSONObject(i)
+                val f = d.getJSONObject("fields")
+                fun s(k: String) = f.optJSONObject(k)?.optString("stringValue") ?: ""
+                fun n(k: String) = f.optJSONObject(k)?.optString("integerValue")?.toIntOrNull() ?: 0
+                out.add(Dept(d.getString("name").substringAfterLast('/'), s("name"), s("contact"), s("phone"),
+                    n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order")))
+            }
+            if (out.isEmpty() && !prefs(c).getBoolean("seeded", false)) {
+                val writes = JSONArray()
+                DEFAULT_DEPTS.forEachIndexed { i, name ->
+                    val d = Dept(newId(), name, "", "", 3, false, i)
+                    writes.put(JSONObject().put("update", JSONObject()
+                        .put("name", "$DB/departments/${d.id}").put("fields", deptFields(d))))
+                    out.add(d)
+                }
+                val w = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
+                if (w.code !in 200..299) return null
+                prefs(c).edit().putBoolean("seeded", true).apply()
+            }
+            out.sortedWith(compareBy({ it.order }, { it.name }))
+        } catch (e: Exception) { null }
+    }
+
+    fun saveDept(c: Context, d: Dept): Boolean = try {
+        val tok = token(c)
+        tok != null && http("PATCH", "$BASE/departments/${d.id}",
+            JSONObject().put("fields", deptFields(d)).toString(), tok).code in 200..299
+    } catch (e: Exception) { false }
+
+    fun deleteDept(c: Context, id: String): Boolean = try {
+        val tok = token(c)
+        tok != null && http("DELETE", "$BASE/departments/$id", null, tok).code in 200..299
+    } catch (e: Exception) { false }
 }
