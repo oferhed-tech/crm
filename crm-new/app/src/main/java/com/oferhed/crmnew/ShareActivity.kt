@@ -116,7 +116,6 @@ class ShareActivity : Activity() {
     private fun readShare(i: Intent): Pair<String?, String> {
         var title: String? = i.getStringExtra(Intent.EXTRA_SUBJECT)
         val sb = StringBuilder()
-        i.getStringExtra(Intent.EXTRA_TEXT)?.let { sb.append(it).append('\n') }
         val uris = mutableListOf<Uri>()
         if (i.action == Intent.ACTION_SEND_MULTIPLE) {
             @Suppress("DEPRECATION")
@@ -125,6 +124,8 @@ class ShareActivity : Activity() {
             @Suppress("DEPRECATION")
             (i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
         }
+        // with an exported file, WhatsApp's own text ("the chat history is attached...") is not a message
+        if (uris.isEmpty()) i.getStringExtra(Intent.EXTRA_TEXT)?.let { sb.append(it).append('\n') }
         for (u in uris) {
             try {
                 val fname = displayName(u) ?: ""
