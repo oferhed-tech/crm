@@ -273,4 +273,54 @@ object Fs {
         val tok = token(c)
         tok != null && http("DELETE", "$BASE/departments/$id", null, tok).code in 200..299
     } catch (e: Exception) { false }
+
+    // ---------- Stage 3: a chat shared from WhatsApp ----------
+
+    data class Shared(val sender: String, val text: String, val at: Long)
+
+    /** Names of the latest tickets, for picking who a shared chat belongs to. */
+    fun ticketNames(c: Context): List<String> = tickets(c)?.map { it.name }?.distinct() ?: emptyList()
+
+    /**
+     * Saves shared messages into the person's ticket (opens one if there is none).
+     * A message that was saved before is skipped. Returns how many were new, or -1 on failure.
+     */
+    fun saveShared(c: Context, person: String, msgs: List<Shared>): Int {
+        return try {
+            val tok = token(c) ?: return -1
+            val ticketId = sha(person)
+            var added = 0
+            for (chunk in msgs.chunked(400)) {
+                val writes = JSONArray()
+                for (m in chunk) {
+                    val id = sha("share|$person|${m.sender}|${m.text}|${m.at}")
+                    val f = JSONObject()
+                        .put("sender", str(m.sender)).put("text", str(m.text)).put("source", str("שיתוף מוואטסאפ"))
+                        .put("ticket", str(ticketId))
+                        .put("receivedAt", JSONObject().put("timestampValue", ts(m.at)))
+                    writes.put(JSONObject()
+                        .put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f))
+                        .put("currentDocument", JSONObject().put("exists", false)))
+                }
+                val r = http("POST", "$BASE:batchWrite", JSONObject().put("writes", writes).toString(), tok)
+                if (r.code !in 200..299) return -1
+                val st = JSONObject(r.body).optJSONArray("status") ?: JSONArray()
+                for (i in 0 until st.length()) if (st.getJSONObject(i).optInt("code", 0) == 0) added++
+            }
+            if (added > 0 || msgs.isNotEmpty()) {
+                val last = msgs.maxByOrNull { it.at }!!
+                val tf = JSONObject()
+                    .put("name", str(person)).put("lastText", str(last.text))
+                    .put("updatedAt", JSONObject().put("timestampValue", ts(last.at)))
+                val w = JSONObject()
+                    .put("update", JSONObject().put("name", "$DB/tickets/$ticketId").put("fields", tf))
+                    .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("name").put("lastText").put("updatedAt")))
+                    .put("updateTransforms", JSONArray().put(JSONObject()
+                        .put("fieldPath", "count").put("increment", JSONObject().put("integerValue", added.toString()))))
+                val r = http("POST", "$BASE:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok)
+                if (r.code !in 200..299) return -1
+            }
+            added
+        } catch (e: Exception) { -1 }
+    }
 }
