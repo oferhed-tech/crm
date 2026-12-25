@@ -34,7 +34,7 @@ object Fs {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 15000
-        conn.readTimeout = 20000
+        conn.readTimeout = 60000
         if (token != null) conn.setRequestProperty("Authorization", "Bearer $token")
         if (body != null) {
             conn.doOutput = true
@@ -285,32 +285,47 @@ object Fs {
      * Saves shared messages into the person's ticket (opens one if there is none).
      * A message that was saved before is skipped. Returns how many were new, or -1 on failure.
      */
+    @Volatile var lastShareError: String = ""
+
     fun saveShared(c: Context, person: String, msgs: List<Shared>): Int {
+        lastShareError = ""
         return try {
-            val tok = token(c) ?: return -1
+            var tok = token(c) ?: run { lastShareError = lastStatus; return -1 }
             val ticketId = sha(person)
             var added = 0
-            for (chunk in msgs.chunked(400)) {
+            // one write per document: drop repeats of the same message
+            val seen = HashSet<String>()
+            val items = msgs.mapNotNull { m ->
+                val id = sha("share|$person|${m.sender}|${m.text}|${m.at}")
+                if (seen.add(id)) id to m else null
+            }
+            for (chunk in items.chunked(100)) {
                 val writes = JSONArray()
-                for (m in chunk) {
-                    val id = sha("share|$person|${m.sender}|${m.text}|${m.at}")
+                for ((id, m) in chunk) {
                     val f = JSONObject()
-                        .put("sender", str(m.sender)).put("text", str(m.text)).put("source", str("שיתוף מוואטסאפ"))
+                        .put("sender", str(m.sender)).put("text", str(m.text.take(20000))).put("source", str("שיתוף מוואטסאפ"))
                         .put("ticket", str(ticketId))
                         .put("receivedAt", JSONObject().put("timestampValue", ts(m.at)))
                     writes.put(JSONObject()
                         .put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f))
                         .put("currentDocument", JSONObject().put("exists", false)))
                 }
-                val r = http("POST", "$BASE:batchWrite", JSONObject().put("writes", writes).toString(), tok)
-                if (r.code !in 200..299) return -1
+                val body = JSONObject().put("writes", writes).toString()
+                var r = http("POST", "$BASE:batchWrite", body, tok)
+                if (r.code == 401 || r.code == 403) {
+                    // token may have expired: get a fresh one and try once more
+                    prefs(c).edit().putLong("exp", 0).apply()
+                    tok = token(c) ?: run { lastShareError = lastStatus; return -1 }
+                    r = http("POST", "$BASE:batchWrite", body, tok)
+                }
+                if (r.code !in 200..299) { lastShareError = err(r); return -1 }
                 val st = JSONObject(r.body).optJSONArray("status") ?: JSONArray()
                 for (i in 0 until st.length()) if (st.getJSONObject(i).optInt("code", 0) == 0) added++
             }
-            if (added > 0 || msgs.isNotEmpty()) {
+            if (items.isNotEmpty()) {
                 val last = msgs.maxByOrNull { it.at }!!
                 val tf = JSONObject()
-                    .put("name", str(person)).put("lastText", str(last.text))
+                    .put("name", str(person)).put("lastText", str(last.text.take(2000)))
                     .put("updatedAt", JSONObject().put("timestampValue", ts(last.at)))
                 val w = JSONObject()
                     .put("update", JSONObject().put("name", "$DB/tickets/$ticketId").put("fields", tf))
@@ -318,9 +333,17 @@ object Fs {
                     .put("updateTransforms", JSONArray().put(JSONObject()
                         .put("fieldPath", "count").put("increment", JSONObject().put("integerValue", added.toString()))))
                 val r = http("POST", "$BASE:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok)
-                if (r.code !in 200..299) return -1
+                if (r.code !in 200..299) { lastShareError = err(r); return -1 }
             }
             added
-        } catch (e: Exception) { -1 }
+        } catch (e: Exception) {
+            lastShareError = (e.javaClass.simpleName + ": " + (e.message ?: "")).take(160)
+            -1
+        }
+    }
+
+    private fun err(r: Resp): String {
+        val m = try { JSONObject(r.body).getJSONObject("error").optString("message") } catch (e: Exception) { r.body }
+        return "קוד ${r.code}: ${m.take(160)}"
     }
 }

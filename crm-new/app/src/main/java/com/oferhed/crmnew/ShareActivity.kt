@@ -97,7 +97,7 @@ class ShareActivity : Activity() {
                 ui.post {
                     if (n < 0) {
                         result.setTextColor(0xFFB3261E.toInt())
-                        result.text = "השמירה לא הצליחה. בדוק חיבור ונסה שוב."
+                        result.text = "השמירה לא הצליחה. שלח לי צילום של המסך הזה.\n" + Fs.lastShareError
                         save.isEnabled = true
                     } else {
                         result.setTextColor(0xFF1B7F3B.toInt())
@@ -210,8 +210,9 @@ class ShareActivity : Activity() {
         val d = date.replace('.', '/')
         val cl = clock.uppercase(Locale.US).replace(" ", "")
         val ampm = cl.endsWith("AM") || cl.endsWith("PM")
-        val pats = if (ampm) listOf("M/d/yy h:mma", "d/M/yy h:mma", "M/d/yyyy h:mma", "d/M/yyyy h:mma")
-                   else listOf("d/M/yyyy H:mm", "d/M/yy H:mm", "d/M/yyyy H:mm:ss", "d/M/yy H:mm:ss", "M/d/yy H:mm")
+        val y = if (d.substringAfterLast('/').length <= 2) "yy" else "yyyy"
+        val pats = if (ampm) listOf("M/d/$y h:mma", "d/M/$y h:mma", "M/d/$y h:mm:ssa", "d/M/$y h:mm:ssa")
+                   else listOf("d/M/$y H:mm", "d/M/$y H:mm:ss", "M/d/$y H:mm")
         for (p in pats) {
             try {
                 val f = SimpleDateFormat(p, Locale.US); f.isLenient = false
