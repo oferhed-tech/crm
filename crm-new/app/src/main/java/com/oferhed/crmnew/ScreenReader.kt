@@ -53,14 +53,20 @@ class ScreenReader : AccessibilityService() {
     // ---------- WhatsApp ----------
 
     private fun readChat(root: AccessibilityNodeInfo, pkg: String) {
-        val name = root.findAccessibilityNodeInfosByViewId("$pkg:id/conversation_contact_name")
-            ?.firstOrNull()?.text?.toString()?.let { WaListener.clean(it) }.orEmpty()
-        if (name.isEmpty()) return
+        val name = listOf("conversation_contact_name", "conversation_contact_name_text", "contact_name", "toolbar_title")
+            .firstNotNullOfOrNull { id ->
+                root.findAccessibilityNodeInfosByViewId("$pkg:id/$id")?.firstOrNull()?.text?.toString()
+                    ?.let { WaListener.clean(it) }?.takeIf { it.isNotEmpty() }
+            } ?: return // not inside a chat
         if (name != chat) { chat = name; days.clear() }
-        val list = root.findAccessibilityNodeInfosByViewId("android:id/list")?.lastOrNull() ?: return
+        val list = root.findAccessibilityNodeInfosByViewId("android:id/list")?.lastOrNull()
+            ?: biggestList(root)
+            ?: run { lastNote = "צ'אט של $name פתוח, אבל רשימת ההודעות לא נמצאה"; return }
         val rows = (0 until list.childCount).mapNotNull { list.getChild(it) }
             .map { n -> ArrayList<Pair<String, String>>().also { walk(n, it, intArrayOf(0)) }.let { ChatRows.Row(it) } }
-        val all = ChatRows.read(rows, System.currentTimeMillis(), days) ?: return
+        val all = ChatRows.read(rows, System.currentTimeMillis(), days)
+            ?: run { lastNote = "$name: קבוצה, לא נקרא"; return }
+        if (all.isEmpty()) { lastNote = "צ'אט של $name פתוח, לא זוהו הודעות עם תאריך (${rows.size} שורות)"; return }
         val fresh = all.filter { "$name|${it.at}|${it.key}" !in told }
         if (fresh.isEmpty()) return
         fresh.forEach { told.add("$name|${it.at}|${it.key}") }
@@ -68,14 +74,28 @@ class ScreenReader : AccessibilityService() {
         val app = applicationContext
         Thread {
             // only someone who already has a ticket
-            val person = Fs.allTicketNames(app).firstOrNull { WaListener.clean(it) == name } ?: return@Thread
-            val have = Fs.ticketTexts(app, person) ?: return@Thread
+            val person = Fs.allTicketNames(app).firstOrNull { WaListener.clean(it) == name }
+                ?: run { lastNote = "$name: אין לו פנייה, לא נשמר"; return@Thread }
+            val have = Fs.ticketTexts(app, person) ?: run { lastNote = "לא הצלחתי לקרוא את הפנייה של $person"; return@Thread }
             val add = fresh.filter { Fs.flat(it.text) !in have }
                 .map { Fs.Shared(if (it.out) "עופר" else name, it.text, it.at) }
-            if (add.isEmpty()) return@Thread
+            if (add.isEmpty()) { lastNote = "$person: ${fresh.size} הודעות על המסך, כולן כבר בפנייה"; return@Thread }
             val n = Fs.saveRead(app, person, add, "וואטסאפ מהמסך")
-            lastNote = if (n > 0) "נקראו $n הודעות מהצ'אט של $person" else "קריאת הצ'אט לא נשמרה"
+            lastNote = if (n > 0) "נקראו $n הודעות חדשות מהצ'אט של $person" else "קריאת הצ'אט של $person לא נשמרה"
         }.start()
+    }
+
+    /** The scrolling list with the most rows: the chat's messages when the usual id is missing. */
+    private fun biggestList(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        fun go(n: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 25) return
+            val cls = n.className?.toString().orEmpty()
+            if ((cls.contains("RecyclerView") || cls.contains("ListView")) && n.childCount > (best?.childCount ?: 2)) best = n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { go(it, depth + 1) }
+        }
+        go(root, 0)
+        return best
     }
 
     private fun walk(n: AccessibilityNodeInfo, out: ArrayList<Pair<String, String>>, count: IntArray) {

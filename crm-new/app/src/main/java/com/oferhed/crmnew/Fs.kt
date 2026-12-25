@@ -437,4 +437,29 @@ object Fs {
             if (r.code in 200..299) msgs.takeLast(200).size else -1
         } catch (e: Exception) { -1 }
     }
+
+    data class Line(val sender: String, val text: String, val at: String, val source: String)
+
+    /** All messages of a ticket, oldest first. Null when Firebase can't be read. */
+    fun ticketMessages(c: Context, person: String): List<Line>? {
+        return try {
+            val tok = token(c) ?: return null
+            val q = JSONObject().put("structuredQuery", JSONObject()
+                .put("from", JSONArray().put(JSONObject().put("collectionId", "messages")))
+                .put("where", JSONObject().put("fieldFilter", JSONObject()
+                    .put("field", JSONObject().put("fieldPath", "ticket")).put("op", "EQUAL")
+                    .put("value", str(sha(person)))))
+                .put("limit", 3000))
+            val r = http("POST", "$BASE:runQuery", q.toString(), tok)
+            if (r.code !in 200..299) return null
+            val out = ArrayList<Line>()
+            val arr = JSONArray(r.body)
+            for (i in 0 until arr.length()) {
+                val f = arr.getJSONObject(i).optJSONObject("document")?.optJSONObject("fields") ?: continue
+                fun s(k: String) = f.optJSONObject(k)?.optString("stringValue") ?: ""
+                out.add(Line(s("sender"), s("text"), f.optJSONObject("receivedAt")?.optString("timestampValue") ?: "", s("source")))
+            }
+            out.sortedBy { it.at }
+        } catch (e: Exception) { null }
+    }
 }

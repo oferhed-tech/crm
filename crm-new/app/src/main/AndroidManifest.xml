@@ -22,6 +22,10 @@
         </activity>
 
         <activity
+            android:name=".TicketActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ShareActivity"
             android:exported="true"
             android:label="CRM חדש"

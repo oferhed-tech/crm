@@ -183,6 +183,7 @@ class MainActivity : Activity() {
                     cornerRadius = dp(10).toFloat(); setStroke(dp(1), 0xFFDDDDDD.toInt()); setColor(Color.WHITE)
                 }
             }
+            card.setOnClickListener { startActivity(Intent(this, TicketActivity::class.java).putExtra("name", k.name)) }
             card.addView(text(16f, true).apply { this.text = k.name })
             card.addView(text(14f).apply { this.text = k.lastText; maxLines = 3 })
             card.addView(text(12f, color = 0xFF888888.toInt()).apply {
