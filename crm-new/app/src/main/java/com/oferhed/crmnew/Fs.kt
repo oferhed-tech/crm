@@ -299,28 +299,39 @@ object Fs {
                 val id = sha("share|$person|${m.sender}|${m.text}|${m.at}")
                 if (seen.add(id)) id to m else null
             }
+            // Firestore refuses batchWrite from a phone (rules), so: look up which messages are
+            // already saved (batchGet), then save only the new ones in normal commits.
             for (chunk in items.chunked(100)) {
+                val names = JSONArray()
+                for ((id, _) in chunk) names.put("$DB/messages/$id")
+                val getBody = JSONObject().put("documents", names)
+                    .put("mask", JSONObject().put("fieldPaths", JSONArray().put("ticket"))).toString()
+                var g = http("POST", "$BASE:batchGet", getBody, tok)
+                if (g.code == 401 || g.code == 403) {
+                    prefs(c).edit().putLong("exp", 0).apply()
+                    tok = token(c) ?: run { lastShareError = lastStatus; return -1 }
+                    g = http("POST", "$BASE:batchGet", getBody, tok)
+                }
+                if (g.code !in 200..299) { lastShareError = err(g); return -1 }
+                val found = HashSet<String>()
+                val arr = JSONArray(g.body)
+                for (i in 0 until arr.length()) {
+                    arr.getJSONObject(i).optJSONObject("found")?.optString("name")?.let { found.add(it.substringAfterLast('/')) }
+                }
                 val writes = JSONArray()
                 for ((id, m) in chunk) {
+                    if (id in found) continue
                     val f = JSONObject()
                         .put("sender", str(m.sender)).put("text", str(m.text.take(20000))).put("source", str("שיתוף מוואטסאפ"))
                         .put("ticket", str(ticketId))
                         .put("receivedAt", JSONObject().put("timestampValue", ts(m.at)))
                     writes.put(JSONObject()
-                        .put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f))
-                        .put("currentDocument", JSONObject().put("exists", false)))
+                        .put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f)))
                 }
-                val body = JSONObject().put("writes", writes).toString()
-                var r = http("POST", "$BASE:batchWrite", body, tok)
-                if (r.code == 401 || r.code == 403) {
-                    // token may have expired: get a fresh one and try once more
-                    prefs(c).edit().putLong("exp", 0).apply()
-                    tok = token(c) ?: run { lastShareError = lastStatus; return -1 }
-                    r = http("POST", "$BASE:batchWrite", body, tok)
-                }
+                if (writes.length() == 0) continue
+                val r = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
                 if (r.code !in 200..299) { lastShareError = err(r); return -1 }
-                val st = JSONObject(r.body).optJSONArray("status") ?: JSONArray()
-                for (i in 0 until st.length()) if (st.getJSONObject(i).optInt("code", 0) == 0) added++
+                added += writes.length()
             }
             if (items.isNotEmpty()) {
                 val last = msgs.maxByOrNull { it.at }!!
