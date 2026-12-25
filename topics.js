@@ -2,7 +2,8 @@
    and steps aside for the previous screen when the engine does not, so going back a version needs nothing here. */
 'use strict';
 const TP = { on: false, tab: 'people', f: 'פתוחים', q: '', key: '', view: 'topics', state: {}, late: {}, depts: [], groups: [], talk: {}, pending: {}, at: 0, thinking: false, left: 12, failed: '' };
-const TP_FLAG = 'crm_topics', TP_CACHE = 'crm_topics_cache_v1', TP_SEEN = 'crm_topics_seen';
+const TP_PFX = typeof PFX === 'undefined' ? 'crm_' : PFX; // each address keeps its own
+const TP_FLAG = TP_PFX + 'topics', TP_CACHE = TP_PFX + 'topics_cache_v1', TP_SEEN = TP_PFX + 'topics_seen';
 const $t = id => document.getElementById(id);
 const tpWide = () => innerWidth >= 900;
 const tpStore = (k, v) => { try{ v === undefined ? localStorage.removeItem(k) : localStorage.setItem(k, v); }catch(e){} };
@@ -20,7 +21,7 @@ load = async function(){
   if(!DEMO_MODE && !CFG.api) return tpOldLoad();
   if(!DEMO_MODE && localStorage.getItem(TP_FLAG) !== '1'){ // first time: the known screen, and a look whether the engine has topics
     const old = tpOldLoad();
-    try{ const d = await tpFetch(); await old.catch(() => {}); if(d){ tpStore(TP_FLAG, '1'); tpTurn(true); tpApply(d); } }catch(e){}
+    try{ const d = await tpFetch(); await old.catch(() => {}); if(d){ tpTurn(true); tpApply(d); tpStore(TP_FLAG, '1'); } }catch(e){ if(TP.on){ tpTurn(false); console.error(e); tpOldLoad(); } }
     return;
   }
   tpTurn(true);
@@ -38,7 +39,7 @@ load = async function(){
 function tpTurn(on){ TP.on = on; document.body.classList.toggle('tp', on); const m = document.querySelector('meta[name=theme-color]'); if(m) m.content = on ? '#F4F7FC' : '#0c1b36'; }
 function tpApply(d, cached){
   if(d.cfg && d.cfg.depts && d.cfg.depts.length) DEPTS = d.cfg.depts;
-  if(d.cfg) MGR = { name: String(d.cfg.managerName || '').trim(), phones: (d.cfg.managerPhones || []).map(p => String(p).replace(/\D/g, '').slice(-9)) };
+  if(d.cfg) MGR = { src: ['מנהל', String(d.cfg.managerSource || '').trim()].filter(Boolean), name: String(d.cfg.managerName || '').trim(), phones: (d.cfg.managerPhones || []).map(p => String(p).replace(/\D/g, '').slice(-9)) };
   const cur = S.cur && S.cur.id;
   S.items = d.items.filter(i => !isNR(i) && !staleMeeting(i)); S.templates = d.templates || [];
   Object.entries(TP.pending).forEach(([id, p]) => { const i = S.items.find(x => x.id === id); if(i) Object.assign(i, p); }); // what is still being saved stays as shown
@@ -139,7 +140,7 @@ function tpList(){
 }
 function tpRows(all){
   all = all || tpPeople();
-  const chips = Object.keys(TP_F).map(k => [k, all.filter(TP_F[k]).length]).filter(([k, c]) => c || k === 'פתוחים' || k === TP.f);
+  const chips = Object.keys(TP_F).map(k => [k, all.filter(TP_F[k]).length]).filter(([k, c]) => c || k === 'פתוחים' || k === TP.f || (k === '⭐ המנהל' && hasMgr()));
   $t('tpF').innerHTML = chips.map(([k, c]) => `<button class="tp-chip ${TP.f===k?'on':''}" aria-pressed="${TP.f===k}" onclick="TP.f='${k}';tpRows()">${k === '⭐ המנהל' ? '⭐ ' + esc((MGR.name || 'מנהל').split(' ')[0]) : k}${k === 'פתוחים' ? '' : ' ' + c}</button>`).join('');
   const q = TP.q.trim().toLowerCase(), qd = q.replace(/\D/g, '');
   const rows = all.filter(p => q ? (p.name + ' ' + p.items.map(i => searchText(i) + ' ' + tpTitle(i)).join(' ')).toLowerCase().includes(q) || (qd.length > 3 && digits(p.phone).includes(qd.replace(/^0/, ''))) : TP_F[TP.f](p));
