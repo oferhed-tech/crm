@@ -30,6 +30,8 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var access: TextView
     private lateinit var openAccess: Button
+    private lateinit var readLine: TextView
+    private lateinit var openRead: Button
     private lateinit var status: TextView
     private lateinit var idLine: TextView
     private lateinit var list: LinearLayout
@@ -83,6 +85,14 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
         }
         inboxBox.addView(openAccess)
+        readLine = text(15f).apply { setPadding(0, dp(8), 0, dp(4)) }
+        inboxBox.addView(readLine)
+        openRead = Button(this).apply {
+            this.text = "להפעיל קריאת צ'אט (נגישות)"
+            isAllCaps = false
+            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }
+        inboxBox.addView(openRead)
         status = text(14f, color = 0xFF555555.toInt()).apply { setPadding(0, dp(6), 0, 0) }
         inboxBox.addView(status)
         idLine = text(12f, color = 0xFF888888.toInt()).apply { setTextIsSelectable(true); setPadding(0, dp(4), 0, dp(12)) }
@@ -135,6 +145,11 @@ class MainActivity : Activity() {
         access.text = if (on) "✓ קליטת וואטסאפ פועלת" else "✗ קליטת וואטסאפ כבויה: צריך לתת הרשאת התראות"
         access.setTextColor(if (on) 0xFF1B7F3B.toInt() else 0xFFB3261E.toInt())
         openAccess.visibility = if (on) View.GONE else View.VISIBLE
+        val rd = ScreenReader.on(this)
+        readLine.text = if (rd) "✓ קריאת צ'אט פועלת" + (if (ScreenReader.lastNote.isNotEmpty()) " · ${ScreenReader.lastNote}" else "")
+                        else "✗ קריאת צ'אט כבויה"
+        readLine.setTextColor(if (rd) 0xFF1B7F3B.toInt() else 0xFF8A5A00.toInt())
+        openRead.visibility = if (rd) View.GONE else View.VISIBLE
         if (onDepts) { ui.postDelayed({ tick() }, 5000); return }
         Thread {
             Fs.flush(this)

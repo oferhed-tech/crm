@@ -357,4 +357,84 @@ object Fs {
         val m = try { JSONObject(r.body).getJSONObject("error").optString("message") } catch (e: Exception) { r.body }
         return "קוד ${r.code}: ${m.take(160)}"
     }
+
+    // ---------- Stage 4: what is read from the screen ----------
+
+    @Volatile private var namesCache: Pair<Long, Set<String>>? = null
+
+    /** Names of all tickets (cached for two minutes). Empty when Firebase can't be read. */
+    fun allTicketNames(c: Context): Set<String> {
+        namesCache?.let { if (System.currentTimeMillis() - it.first < 120_000) return it.second }
+        return try {
+            val tok = token(c) ?: return emptySet()
+            val q = JSONObject().put("structuredQuery", JSONObject()
+                .put("from", JSONArray().put(JSONObject().put("collectionId", "tickets")))
+                .put("select", JSONObject().put("fields", JSONArray().put(JSONObject().put("fieldPath", "name"))))
+                .put("limit", 1000))
+            val r = http("POST", "$BASE:runQuery", q.toString(), tok)
+            if (r.code !in 200..299) return emptySet()
+            val out = HashSet<String>()
+            val arr = JSONArray(r.body)
+            for (i in 0 until arr.length()) {
+                arr.getJSONObject(i).optJSONObject("document")?.optJSONObject("fields")
+                    ?.optJSONObject("name")?.optString("stringValue")?.let { if (it.isNotBlank()) out.add(it) }
+            }
+            namesCache = System.currentTimeMillis() to out
+            out
+        } catch (e: Exception) { emptySet() }
+    }
+
+    fun flat(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+    /** The texts already saved in a ticket, flattened, to skip what the notification already caught. */
+    fun ticketTexts(c: Context, person: String): Set<String>? {
+        return try {
+            val tok = token(c) ?: return null
+            val q = JSONObject().put("structuredQuery", JSONObject()
+                .put("from", JSONArray().put(JSONObject().put("collectionId", "messages")))
+                .put("where", JSONObject().put("fieldFilter", JSONObject()
+                    .put("field", JSONObject().put("fieldPath", "ticket")).put("op", "EQUAL")
+                    .put("value", str(sha(person)))))
+                .put("select", JSONObject().put("fields", JSONArray().put(JSONObject().put("fieldPath", "text"))))
+                .put("limit", 2000))
+            val r = http("POST", "$BASE:runQuery", q.toString(), tok)
+            if (r.code !in 200..299) return null
+            val out = HashSet<String>()
+            val arr = JSONArray(r.body)
+            for (i in 0 until arr.length()) {
+                arr.getJSONObject(i).optJSONObject("document")?.optJSONObject("fields")
+                    ?.optJSONObject("text")?.optString("stringValue")?.let { out.add(flat(it)) }
+            }
+            out
+        } catch (e: Exception) { null }
+    }
+
+    /** Saves messages read from the screen into an existing ticket. Returns how many were saved, -1 on failure. */
+    fun saveRead(c: Context, person: String, msgs: List<Shared>, source: String): Int {
+        if (msgs.isEmpty()) return 0
+        return try {
+            val tok = token(c) ?: return -1
+            val ticketId = sha(person)
+            val writes = JSONArray()
+            for (m in msgs.takeLast(200)) {
+                val id = sha("screen|$person|${m.sender}|${m.text}|${m.at}")
+                val f = JSONObject()
+                    .put("sender", str(m.sender)).put("text", str(m.text.take(6000))).put("source", str(source))
+                    .put("ticket", str(ticketId))
+                    .put("receivedAt", JSONObject().put("timestampValue", ts(m.at)))
+                writes.put(JSONObject().put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f)))
+            }
+            val last = msgs.maxByOrNull { it.at }!!
+            writes.put(JSONObject()
+                .put("update", JSONObject().put("name", "$DB/tickets/$ticketId").put("fields", JSONObject()
+                    .put("lastText", str(last.text.take(2000)))
+                    .put("updatedAt", JSONObject().put("timestampValue", ts(last.at)))))
+                .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("lastText").put("updatedAt")))
+                .put("currentDocument", JSONObject().put("exists", true))
+                .put("updateTransforms", JSONArray().put(JSONObject()
+                    .put("fieldPath", "count").put("increment", JSONObject().put("integerValue", msgs.takeLast(200).size.toString())))))
+            val r = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
+            if (r.code in 200..299) msgs.takeLast(200).size else -1
+        } catch (e: Exception) { -1 }
+    }
 }
