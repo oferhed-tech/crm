@@ -42,6 +42,10 @@ class MainActivity : Activity() {
     private lateinit var deptBox: LinearLayout
     private lateinit var deptList: LinearLayout
     private var onDepts = false
+    private var onSettings = false
+    private lateinit var tabSettings: TextView
+    private lateinit var setBox: LinearLayout
+    private lateinit var unclearBox: LinearLayout
     private var pickTarget: Pair<EditText, EditText>? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -72,8 +76,10 @@ class MainActivity : Activity() {
         }
         tabInbox = tab("פניות") { showTab(false) }
         tabDepts = tab("מחלקות") { showTab(true) }
+        tabSettings = tab("הגדרות") { showSettings() }
         tabs.addView(tabInbox, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
-        tabs.addView(tabDepts, LinearLayout.LayoutParams(0, dp(38), 1f))
+        tabs.addView(tabDepts, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
+        tabs.addView(tabSettings, LinearLayout.LayoutParams(0, dp(38), 1f))
         root.addView(tabs)
 
         inboxBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -97,6 +103,8 @@ class MainActivity : Activity() {
         inboxBox.addView(status)
         idLine = text(12f, color = 0xFF888888.toInt()).apply { setTextIsSelectable(true); setPadding(0, dp(4), 0, dp(12)) }
         inboxBox.addView(idLine)
+        unclearBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        inboxBox.addView(unclearBox)
         inboxBox.addView(text(18f, true).apply { this.text = "פניות שהגיעו" })
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inboxBox.addView(ScrollView(this).apply { addView(list) },
@@ -124,6 +132,8 @@ class MainActivity : Activity() {
         deptBox.addView(ScrollView(this).apply { addView(deptInner) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(deptBox, LinearLayout.LayoutParams(-1, 0, 1f))
+        setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        root.addView(setBox, LinearLayout.LayoutParams(-1, 0, 1f))
         styleTabs()
         setContentView(root)
     }
@@ -150,9 +160,13 @@ class MainActivity : Activity() {
                         else "✗ קריאת צ'אט כבויה"
         readLine.setTextColor(if (rd) 0xFF1B7F3B.toInt() else 0xFF8A5A00.toInt())
         openRead.visibility = if (rd) View.GONE else View.VISIBLE
-        if (onDepts) { ui.postDelayed({ tick() }, 5000); return }
+        if (onDepts || onSettings) { ui.postDelayed({ tick() }, 5000); return }
         Thread {
             Fs.flush(this)
+            try { Filter.process(this) } catch (_: Exception) {}
+            val unclear = Filter.unclear(this)
+            val waitingN = Filter.waitingCount(this)
+            ui.post { showUnclear(unclear, waitingN) }
             val t = Fs.tickets(this)
             val uid = Fs.uid(this)
             val pend = Fs.pending(this)
@@ -203,7 +217,7 @@ class MainActivity : Activity() {
     }
 
     private fun styleTabs() {
-        for ((t, on) in listOf(tabInbox to !onDepts, tabDepts to onDepts)) {
+        for ((t, on) in listOf(tabInbox to (!onDepts && !onSettings), tabDepts to (onDepts && !onSettings), tabSettings to onSettings)) {
             t.setTextColor(if (on) Color.WHITE else 0xFF111111.toInt())
             t.typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             t.background = GradientDrawable().apply {
@@ -215,6 +229,8 @@ class MainActivity : Activity() {
 
     private fun showTab(depts: Boolean) {
         onDepts = depts
+        onSettings = false
+        setBox.visibility = View.GONE
         inboxBox.visibility = if (depts) View.GONE else View.VISIBLE
         deptBox.visibility = if (depts) View.VISIBLE else View.GONE
         styleTabs()
@@ -372,6 +388,86 @@ class MainActivity : Activity() {
             }
         } catch (_: Exception) {
         }
+    }
+
+    // ---------- the "לא ברור" list ----------
+
+    private fun showUnclear(items: List<Filter.Pending>, waitingN: Int) {
+        unclearBox.removeAllViews()
+        if (waitingN > 0) unclearBox.addView(text(12f, color = 0xFF566074.toInt()).apply {
+            this.text = "$waitingN שיחות מחכות 10 דקות שקט לפני שנבדק אם זו פנייה"
+            setPadding(0, 0, 0, dp(6))
+        })
+        if (items.isEmpty()) return
+        unclearBox.addView(text(15f, true).apply { this.text = "לא ברור אם זו פנייה (${items.size})"; setPadding(0, dp(4), 0, dp(4)) })
+        for (p in items) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(0xFFFFF7E6.toInt()) }
+            }
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            col.addView(text(14f, true).apply { this.text = p.sender })
+            col.addView(text(13f).apply { this.text = p.msgs.joinToString(" · ") { it.first }; maxLines = 2 })
+            if (p.why.isNotEmpty()) col.addView(text(11f, color = 0xFF8A5A00.toInt()).apply { this.text = p.why; maxLines = 2 })
+            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(Button(this).apply {
+                this.text = "✓"; setOnClickListener { Thread { Filter.accept(this@MainActivity, p.sender) }.start(); unclearBox.removeView(row) }
+            }, LinearLayout.LayoutParams(dp(52), dp(44)))
+            row.addView(Button(this).apply {
+                this.text = "✗"; setOnClickListener { Filter.dismiss(this@MainActivity, p.sender); unclearBox.removeView(row) }
+            }, LinearLayout.LayoutParams(dp(52), dp(44)))
+            unclearBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        }
+    }
+
+    // ---------- settings ----------
+
+    private fun showSettings() {
+        onSettings = true
+        inboxBox.visibility = View.GONE; deptBox.visibility = View.GONE; setBox.visibility = View.VISIBLE
+        styleTabs()
+        setBox.removeAllViews()
+        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        inner.addView(text(16f, true).apply { this.text = "מפתח Gemini" })
+        inner.addView(text(12f, color = 0xFF566074.toInt()).apply {
+            this.text = "בלי מפתח, כל הודעה שאינה רעש ברור נכנסת ל\"לא ברור\" ומחכה לסימון שלך. המפתח נשמר רק בטלפון."
+        })
+        val key = EditText(this).apply {
+            hint = if (Ai.geminiKey(this@MainActivity).isBlank()) "להדביק כאן את המפתח" else "יש מפתח שמור"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        inner.addView(key)
+        val keyStatus = text(13f).apply { setPadding(0, dp(4), 0, dp(4)) }
+        inner.addView(Button(this).apply {
+            this.text = "שמירה ובדיקה"; isAllCaps = false
+            setOnClickListener {
+                if (key.text.isNotBlank()) Ai.setGeminiKey(this@MainActivity, key.text.toString())
+                key.setText(""); key.hint = "יש מפתח שמור"
+                keyStatus.text = "בודק..."
+                Thread { val r = Ai.test(this@MainActivity); ui.post { keyStatus.text = r } }.start()
+            }
+        })
+        inner.addView(keyStatus)
+
+        inner.addView(text(16f, true).apply { this.text = "משפחה וחברים"; setPadding(0, dp(14), 0, 0) })
+        inner.addView(text(12f, color = 0xFF566074.toInt()).apply {
+            this.text = "שם אחד בכל שורה, בדיוק כמו בוואטסאפ. מהם לא נפתחות פניות לעולם."
+        })
+        val fam = EditText(this).apply {
+            setText(Filter.family(this@MainActivity).sorted().joinToString("\n"))
+            minLines = 4; gravity = Gravity.TOP or Gravity.START
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        }
+        inner.addView(fam)
+        inner.addView(Button(this).apply {
+            this.text = "שמירת הרשימה"; isAllCaps = false
+            setOnClickListener {
+                Filter.setFamily(this@MainActivity, fam.text.toString().lines().toSet())
+                Toast.makeText(this@MainActivity, "נשמר", Toast.LENGTH_SHORT).show()
+            }
+        })
+        setBox.addView(ScrollView(this).apply { addView(inner) }, LinearLayout.LayoutParams(-1, -1))
     }
 
     private fun local(iso: String): String = try {

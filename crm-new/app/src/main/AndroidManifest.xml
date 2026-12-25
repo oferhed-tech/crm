@@ -48,6 +48,8 @@
             </intent-filter>
         </activity>
 
+        <receiver android:name=".FilterAlarm" android:exported="false" />
+
         <service
             android:name=".ScreenReader"
             android:exported="false"

@@ -32,7 +32,7 @@ class WaListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        Thread { Fs.flush(this) }.start()
+        Thread { Fs.flush(this); try { Filter.process(this) } catch (_: Exception) {} }.start()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -70,9 +70,10 @@ class WaListener : NotificationListenerService() {
                     // only for plain notices, so a resident who writes "גיבוי" still gets through
                     if (style == null && SYSTEM_TEXT.containsMatchIn(text)) continue
                     if (Regex("^\\d+ (הודעות חדשות|new messages)").containsMatchIn(text)) continue
-                    Fs.add(app, title, text, pkg, at)
+                    Filter.incoming(app, title, text, pkg, at)
                     lastSeen = title
                 }
+                try { Filter.process(app) } catch (_: Exception) {}
             }.start()
         } catch (_: Exception) {
         }

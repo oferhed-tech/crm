@@ -32,6 +32,14 @@ class TicketActivity : Activity() {
             text = person; textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFF111111.toInt())
             textDirection = View.TEXT_DIRECTION_RTL
         })
+        root.addView(TextView(this).apply {
+            text = if (Filter.isFamily(this@TicketActivity, person)) "ברשימת משפחה וחברים" else "+ להוסיף למשפחה וחברים (לא יפתחו לו פניות)"
+            textSize = 13f; setTextColor(0xFF1D4ED8.toInt()); setPadding(0, dp(4), 0, 0)
+            setOnClickListener {
+                Filter.setFamily(this@TicketActivity, Filter.family(this@TicketActivity) + person)
+                text = "ברשימת משפחה וחברים"
+            }
+        })
         val info = TextView(this).apply { text = "טוען את השיחה..."; textSize = 13f; setTextColor(0xFF566074.toInt()); setPadding(0, dp(4), 0, dp(8)) }
         root.addView(info)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

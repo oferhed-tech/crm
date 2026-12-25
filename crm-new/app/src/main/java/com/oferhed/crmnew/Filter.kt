@@ -1,0 +1,171 @@
+package com.oferhed.crmnew
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The smart filter. A message from someone without a ticket waits on the phone.
+ * After 10 quiet minutes (each new message restarts them) the whole exchange is judged:
+ *   request -> a ticket opens; noise -> nothing; unclear -> the "לא ברור" list, where ✓ opens a ticket.
+ * Unclear items not marked disappear after 2 days. Family and friends never open a ticket.
+ * A message from someone who already has a ticket joins it at once.
+ */
+object Filter {
+    const val QUIET_MS = 10 * 60_000L
+    const val UNCLEAR_MS = 2 * 24 * 60 * 60_000L
+
+    private fun prefs(c: Context) = c.getSharedPreferences("crmnew_filter", Context.MODE_PRIVATE)
+
+    data class Pending(val sender: String, val pkg: String, val msgs: List<Triple<String, Long, String>>,
+                       val last: Long, val state: String, val expire: Long, val why: String)
+
+    private fun load(c: Context): JSONObject = try { JSONObject(prefs(c).getString("pending", "{}")) } catch (e: Exception) { JSONObject() }
+    private fun store(c: Context, o: JSONObject) = prefs(c).edit().putString("pending", o.toString()).apply()
+
+    // ---------- family and friends ----------
+
+    fun family(c: Context): Set<String> = prefs(c).getStringSet("family", emptySet()) ?: emptySet()
+    fun setFamily(c: Context, names: Set<String>) = prefs(c).edit().putStringSet("family", names.map { WaListener.clean(it) }.filter { it.isNotEmpty() }.toSet()).apply()
+    fun isFamily(c: Context, sender: String) = WaListener.clean(sender) in family(c)
+
+    // ---------- intake ----------
+
+    /** Called for every real message from the notification listener. */
+    @Synchronized
+    fun incoming(c: Context, sender: String, text: String, pkg: String, at: Long) {
+        if (isFamily(c, sender)) return
+        val hasTicket = Fs.allTicketNames(c).any { WaListener.clean(it) == sender }
+        if (hasTicket) { Fs.add(c, sender, text, pkg, at); return }
+        val all = load(c)
+        val p = all.optJSONObject(sender) ?: JSONObject().put("sender", sender).put("pkg", pkg).put("msgs", JSONArray()).put("state", "wait")
+        val msgs = p.getJSONArray("msgs")
+        for (i in 0 until msgs.length()) { val m = msgs.getJSONObject(i); if (m.getString("t") == text && m.getLong("at") == at) return }
+        msgs.put(JSONObject().put("t", text).put("at", at).put("pkg", pkg))
+        p.put("last", System.currentTimeMillis())
+        if (p.optString("state") == "unclear") p.put("state", "wait") // a new message: judge again after the quiet time
+        all.put(sender, p)
+        store(c, all)
+        schedule(c, System.currentTimeMillis() + QUIET_MS + 5_000)
+    }
+
+    private fun schedule(c: Context, at: Long) {
+        val am = c.getSystemService(AlarmManager::class.java) ?: return
+        val pi = PendingIntent.getBroadcast(c, 41, Intent(c, FilterAlarm::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+    }
+
+    // ---------- judging ----------
+
+    /** Judges everything whose quiet time is over, and drops unclear items older than 2 days. Runs off the main thread. */
+    @Synchronized
+    fun process(c: Context) {
+        val now = System.currentTimeMillis()
+        val all = load(c)
+        var next = Long.MAX_VALUE
+        for (sender in all.keys().asSequence().toList()) {
+            val p = all.getJSONObject(sender)
+            when (p.optString("state")) {
+                "unclear" -> if (now > p.optLong("expire")) all.remove(sender)
+                "wait" -> {
+                    val due = p.optLong("last") + QUIET_MS
+                    if (now < due) { next = minOf(next, due); continue }
+                    if (isFamily(c, sender)) { all.remove(sender); continue }
+                    // someone who opened a ticket meanwhile (by share or ✓) just joins it
+                    val hasTicket = Fs.allTicketNames(c).any { WaListener.clean(it) == sender }
+                    val texts = texts(p)
+                    val (verdict, why) = if (hasTicket) "request" to "" else judge(c, sender, texts)
+                    when (verdict) {
+                        "request" -> { open(c, p); all.remove(sender) }
+                        "noise" -> all.remove(sender)
+                        "retry" -> { p.put("last", now - QUIET_MS + 5 * 60_000L); next = minOf(next, now + 5 * 60_000L) }
+                        else -> { p.put("state", "unclear").put("expire", now + UNCLEAR_MS).put("why", why) }
+                    }
+                }
+            }
+        }
+        store(c, all)
+        if (next != Long.MAX_VALUE) schedule(c, next + 5_000)
+    }
+
+    private fun texts(p: JSONObject): List<String> {
+        val m = p.getJSONArray("msgs")
+        return (0 until m.length()).map { m.getJSONObject(it).getString("t") }
+    }
+
+    /** Opens the ticket: every waiting message goes to Firebase as usual. */
+    private fun open(c: Context, p: JSONObject) {
+        val m = p.getJSONArray("msgs")
+        for (i in 0 until m.length()) {
+            val x = m.getJSONObject(i)
+            Fs.add(c, p.getString("sender"), x.getString("t"), x.optString("pkg", p.optString("pkg")), x.getLong("at"))
+        }
+    }
+
+    // ---------- the "לא ברור" list ----------
+
+    fun unclear(c: Context): List<Pending> {
+        val now = System.currentTimeMillis()
+        val all = load(c)
+        return all.keys().asSequence().mapNotNull { k ->
+            val p = all.getJSONObject(k)
+            if (p.optString("state") != "unclear" || now > p.optLong("expire")) return@mapNotNull null
+            val m = p.getJSONArray("msgs")
+            Pending(k, p.optString("pkg"), (0 until m.length()).map { val x = m.getJSONObject(it); Triple(x.getString("t"), x.getLong("at"), x.optString("pkg")) },
+                p.optLong("last"), "unclear", p.optLong("expire"), p.optString("why"))
+        }.sortedByDescending { it.last }.toList()
+    }
+
+    /** ✓: open a ticket. */
+    @Synchronized fun accept(c: Context, sender: String) {
+        val all = load(c); val p = all.optJSONObject(sender) ?: return
+        open(c, p); all.remove(sender); store(c, all)
+    }
+
+    /** ✗: not a request. */
+    @Synchronized fun dismiss(c: Context, sender: String) {
+        val all = load(c); all.remove(sender); store(c, all)
+    }
+
+    fun waitingCount(c: Context): Int {
+        val all = load(c)
+        return all.keys().asSequence().count { all.getJSONObject(it).optString("state") == "wait" }
+    }
+
+    // ---------- the judgment itself ----------
+
+    private val ID = Regex("(?<!\\d)\\d{9}(?!\\d)")
+    fun mask(s: String) = ID.replace(s, "*********")
+
+    private val NOISE_LINE = Regex(
+        "^(תודה( רבה)?|תודה לך|תודות|אוקי+|אוקיי|אוקי תודה|סבבה|בסדר|מעולה|יופי|אחלה|שבת שלום|בוקר טוב|ערב טוב|לילה טוב|שבוע טוב|חג שמח|" +
+        "שנה טובה|מזל טוב|בהצלחה|כן|לא|👍|🙏|❤️|ok|okay|thanks|thank you|thx)[!. ]*$", RegexOption.IGNORE_CASE)
+    private val MEDIA_ONLY = Regex("^(📷|🎥|🎤|📄|🎵|👾)?\\s*(תמונה|סרטון|וידאו|סטיקר|GIF|קובץ|הודעה קולית|Photo|Video|Sticker|GIF|Audio|Voice message|Document)\\s*$", RegexOption.IGNORE_CASE)
+    private val REACTION = Regex("(הגיב|הגיבה|הגיב/ה|Reacted|reacted) .{1,4} (ל|to)")
+    private val ONLY_EMOJI = Regex("^[\\p{So}\\p{Sk}\\p{Cs}\\u200d\\ufe0f\\s]+$")
+
+    private fun isNoise(t: String): Boolean {
+        val x = WaListener.clean(t)
+        return x.isEmpty() || NOISE_LINE.matches(x) || MEDIA_ONLY.matches(x) || REACTION.containsMatchIn(x) || ONLY_EMOJI.matches(x)
+    }
+
+    /** "request", "noise", "unclear", or "retry" (the AI could not be reached), with a short reason. */
+    fun judge(c: Context, sender: String, texts: List<String>): Pair<String, String> {
+        if (texts.all { isNoise(it) }) return "noise" to ""
+        val key = Ai.geminiKey(c)
+        if (key.isBlank()) return "unclear" to "אין מפתח Gemini, לכן כל הודעה שאינה רעש מחכה לסימון שלך"
+        return Ai.judge(c, sender, texts.map { mask(it) })
+    }
+}
+
+/** Wakes up when a quiet time is over. */
+class FilterAlarm : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        val r = goAsync()
+        Thread { try { Filter.process(c.applicationContext) } catch (_: Exception) {} finally { r.finish() } }.start()
+    }
+}
