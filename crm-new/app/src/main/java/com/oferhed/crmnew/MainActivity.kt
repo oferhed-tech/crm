@@ -1039,7 +1039,7 @@ class MainActivity : Activity() {
         unclearBox.removeAllViews()
         if (status != "new") return
         if (waitingN > 0) unclearBox.addView(text(12f, color = Style.T.muted).apply {
-            this.text = "$waitingN שיחות מחכות ${Filter.quietMin(this)} דקות שקט לפני שנבדק אם זו פנייה"
+            this.text = "$waitingN שיחות מחכות ${Filter.quietMin(this@MainActivity)} דקות שקט לפני שנבדק אם זו פנייה"
             setPadding(0, 0, 0, dp(6))
         })
         if (items.isEmpty()) return
