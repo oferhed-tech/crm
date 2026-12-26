@@ -51,7 +51,7 @@ input[type=search]{width:100%;font:inherit;padding:10px 14px;border-radius:12px;
   <p class="note">שינוי שעושים כאן עובר לטלפון בסנכרון הבא, תוך כמה דקות. מכאן אי אפשר לשלוח הודעה לאף אחד.</p>
 </main>
 <script>
-var K = <?= JSON.stringify(k) ?>;
+var K = <?!= JSON.stringify(k) ?>;
 var STATUSES = ['חדשה','בטיפול','אצל מחלקה','מחכה לתושב','סגורה'];
 var TABS = ['חדשות','בטיפול','אצל מחלקה','מחכה לתושב','סגורות'];
 var D = {tickets:[],tasks:[]}, cur = 0, q = '';
