@@ -1,51 +1,64 @@
 package com.oferhed.crmnew
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.net.Uri
-import android.provider.ContactsContract
-import android.text.InputType
-import android.widget.EditText
-import android.widget.Switch
-import android.widget.Toast
 import android.content.Intent
-import android.graphics.Color
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.ContactsContract
 import android.provider.Settings
+import android.speech.RecognizerIntent
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationManagerCompat
 
-/** Stage 1 screen: is intake on, this phone's ID, and the tickets that reached Firebase. */
+/** המוקד שלי: tickets by status, manager tasks, divisions and departments, settings. */
 class MainActivity : Activity() {
 
     private val ui = Handler(Looper.getMainLooper())
-    private lateinit var access: TextView
-    private lateinit var openAccess: Button
-    private lateinit var readLine: TextView
-    private lateinit var openRead: Button
-    private lateinit var status: TextView
-    private lateinit var idLine: TextView
-    private lateinit var list: LinearLayout
     private var running = false
-    private lateinit var tabInbox: TextView
-    private lateinit var tabDepts: TextView
-    private lateinit var inboxBox: LinearLayout
+    private var tab = "inbox"
+    private var status = "new"
+    private var query = ""
+    private var all: List<Fs.Ticket> = emptyList()
+    private lateinit var body: LinearLayout
+    private val tabViews = HashMap<String, TextView>()
+    // inbox
+    private lateinit var inbox: LinearLayout
+    private lateinit var warn: LinearLayout
+    private lateinit var stabs: LinearLayout
+    private lateinit var unclearBox: LinearLayout
+    private lateinit var list: LinearLayout
+    private lateinit var footer: TextView
+    // tasks
+    private lateinit var tasksBox: LinearLayout
+    // departments
     private lateinit var deptBox: LinearLayout
     private lateinit var deptList: LinearLayout
-    private var onDepts = false
-    private var onSettings = false
-    private lateinit var tabSettings: TextView
+    // settings
     private lateinit var setBox: LinearLayout
-    private lateinit var unclearBox: LinearLayout
     private var pickTarget: Pair<EditText, EditText>? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -61,184 +74,426 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Style.apply(this, false)
         super.onCreate(savedInstanceState)
+        if (!Profile.wizardDone(this)) { startActivity(Intent(this, WizardActivity::class.java)) }
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(28), dp(18), dp(18))
+            setPadding(dp(16), dp(26), dp(16), dp(10))
             setBackgroundColor(Style.T.bg)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
-        root.addView(text(24f, true).apply { this.text = "CRM חדש" })
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titles.addView(text(23f, true).apply { this.text = "המוקד שלי" })
+        titles.addView(text(12f, color = Style.T.muted).apply { this.text = "כל הפניות במקום אחד" })
+        top.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(round("🎤") { listen() }, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(6) })
+        top.addView(round("⋮") { menu() }, LinearLayout.LayoutParams(dp(46), dp(46)))
+        root.addView(top)
 
-        // tabs: פניות | מחלקות
-        val tabs = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, dp(6))
+        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(6)) }
+        for ((k, l) in listOf("inbox" to "פניות", "tasks" to "משימות מנהל", "depts" to "מחלקות", "settings" to "הגדרות")) {
+            val v = TextView(this).apply { text = l; textSize = 14f; gravity = Gravity.CENTER; setOnClickListener { show(k) } }
+            tabViews[k] = v
+            tabs.addView(v, LinearLayout.LayoutParams(0, dp(36), 1f).apply { if (k != "settings") marginEnd = dp(5) })
         }
-        tabInbox = tab("פניות") { showTab(false) }
-        tabDepts = tab("מחלקות") { showTab(true) }
-        tabSettings = tab("הגדרות") { showSettings() }
-        tabs.addView(tabInbox, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
-        tabs.addView(tabDepts, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
-        tabs.addView(tabSettings, LinearLayout.LayoutParams(0, dp(38), 1f))
         root.addView(tabs)
-
-        inboxBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        access = text(15f).apply { setPadding(0, dp(8), 0, dp(4)) }
-        inboxBox.addView(access)
-        openAccess = Button(this).apply {
-            this.text = "לתת הרשאת התראות"
-            isAllCaps = false
-            setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-        }
-        inboxBox.addView(openAccess)
-        readLine = text(15f).apply { setPadding(0, dp(8), 0, dp(4)) }
-        inboxBox.addView(readLine)
-        openRead = Button(this).apply {
-            this.text = "להפעיל קריאת צ'אט (נגישות)"
-            isAllCaps = false
-            setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        }
-        inboxBox.addView(openRead)
-        status = text(14f, color = Style.T.sub).apply { setPadding(0, dp(6), 0, 0) }
-        inboxBox.addView(status)
-        idLine = text(12f, color = Style.T.muted).apply { setTextIsSelectable(true); setPadding(0, dp(4), 0, dp(12)) }
-        inboxBox.addView(idLine)
-        unclearBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        inboxBox.addView(unclearBox)
-        inboxBox.addView(text(18f, true).apply { this.text = "פניות שהגיעו" })
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        inboxBox.addView(ScrollView(this).apply { addView(list) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(inboxBox, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        deptBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        deptBox.addView(text(13f, color = Style.T.muted).apply {
-            this.text = "אנשי קשר במחלקות. מכאן ההעברה תדע למי לשלוח."
-            setPadding(0, dp(4), 0, dp(8))
-        })
-        deptList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val deptInner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        deptInner.addView(deptList)
-        deptInner.addView(Button(this).apply {
-            this.text = "+ אגף חדש"
-            isAllCaps = false
-            setOnClickListener { editDept(null) }
-        })
-        deptInner.addView(text(12f, color = Style.T.sub).apply {
-            this.text = "תזכורת אוטומטית לעובד תצא רק במחלקה שהפעלת בה \"אוטומטי\". לתושבים שום הודעה לא יוצאת בלי הלחיצה שלך."
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Style.T.soft) }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        deptBox.addView(ScrollView(this).apply { addView(deptInner) },
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(deptBox, LinearLayout.LayoutParams(-1, 0, 1f))
-        setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        root.addView(setBox, LinearLayout.LayoutParams(-1, 0, 1f))
-        styleTabs()
+        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        buildInbox(); buildTasks(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
-        Style.paint(root, resources.displayMetrics.density)
         val pr = getSharedPreferences("crmnew", MODE_PRIVATE)
-        if (pr.getBoolean("openSettings", false)) { pr.edit().putBoolean("openSettings", false).apply(); showSettings() }
+        if (pr.getBoolean("openSettings", false)) { pr.edit().putBoolean("openSettings", false).apply(); show("settings") } else show("inbox")
     }
 
-    override fun onResume() {
-        super.onResume()
-        running = true
-        tick()
+    private fun round(label: String, click: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 19f; gravity = Gravity.CENTER; setTextColor(Style.T.text)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Style.T.soft) }
+        setOnClickListener { click() }
     }
 
-    override fun onPause() {
-        super.onPause()
-        running = false
+    private fun show(k: String) {
+        tab = k
+        for ((key, v) in tabViews) {
+            val on = key == k
+            v.setTextColor(if (on) Style.T.onAccent else Style.T.text)
+            v.typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            v.background = GradientDrawable().apply {
+                cornerRadius = dp(18).toFloat()
+                if (on) setColor(Style.T.accent) else { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
+            }
+        }
+        body.removeAllViews()
+        when (k) {
+            "inbox" -> { body.addView(inbox, LinearLayout.LayoutParams(-1, -1)); refresh() }
+            "tasks" -> { body.addView(tasksBox, LinearLayout.LayoutParams(-1, -1)); loadTasks() }
+            "depts" -> { body.addView(deptBox, LinearLayout.LayoutParams(-1, -1)); loadDepts() }
+            "settings" -> { body.addView(setBox, LinearLayout.LayoutParams(-1, -1)); buildSettings() }
+        }
     }
+
+    override fun onResume() { super.onResume(); running = true; tick() }
+    override fun onPause() { super.onPause(); running = false }
 
     private fun tick() {
         if (!running) return
-        val on = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
-        access.text = if (on) "✓ קליטת וואטסאפ פועלת" else "✗ קליטת וואטסאפ כבויה: צריך לתת הרשאת התראות"
-        access.setTextColor(if (on) Style.T.ok else Style.T.danger)
-        openAccess.visibility = if (on) View.GONE else View.VISIBLE
-        val rd = ScreenReader.on(this)
-        readLine.text = if (rd) "✓ קריאת צ'אט פועלת" + (if (ScreenReader.lastNote.isNotEmpty()) " · ${ScreenReader.lastNote}" else "")
-                        else "✗ קריאת צ'אט כבויה"
-        readLine.setTextColor(if (rd) Style.T.ok else Style.T.warn)
-        openRead.visibility = if (rd) View.GONE else View.VISIBLE
-        if (onDepts || onSettings) { ui.postDelayed({ tick() }, 5000); return }
+        if (tab == "inbox") { checkAccess(); refresh() }
+        ui.postDelayed({ tick() }, 6000)
+    }
+
+    // ---------- inbox ----------
+
+    private fun buildInbox() {
+        inbox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        warn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        inbox.addView(warn)
+        val search = EditText(this).apply {
+            hint = "חיפוש לפי שם, טלפון או נושא"; textSize = 15f; setSingleLine(); textDirection = View.TEXT_DIRECTION_RTL
+            setTextColor(Style.T.text); setHintTextColor(Style.T.muted)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Style.T.soft) }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) { query = s?.toString()?.trim() ?: ""; render() }
+            })
+        }
+        inbox.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        stabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        inbox.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(stabs) })
+        inbox.addView(text(11f, color = Style.T.muted).apply {
+            this.text = "דחוף קודם, ואחריו מה שמחכה הכי הרבה זמן. החלקה ימינה סוגרת, שמאלה מעבירה למחלקה."
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        unclearBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        inner.addView(unclearBox)
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        inner.addView(list)
+        inner.addView(Button(this).apply { this.text = "+ פנייה חדשה"; setOnClickListener { newTicket() } })
+        footer = text(11f, color = Style.T.muted).apply { setPadding(0, dp(6), 0, dp(6)) }
+        inner.addView(footer)
+        inbox.addView(ScrollView(this).apply { addView(inner) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        Style.paint(inbox, resources.displayMetrics.density)
+    }
+
+    private fun checkAccess() {
+        warn.removeAllViews()
+        if (!NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)) {
+            warn.addView(text(14f, color = Style.T.danger).apply { this.text = "✗ הקליטה כבויה: צריך לתת הרשאת התראות" })
+            warn.addView(Button(this).apply { this.text = "לתת הרשאת התראות"; setOnClickListener { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } })
+        }
+        if (!ScreenReader.on(this)) {
+            warn.addView(text(13f, color = Style.T.warn).apply { this.text = "קריאת צ'אט כבויה: בלי זה התשובות שלך לא נקלטות והסטטוס לא משתנה לבד" })
+            warn.addView(Button(this).apply { this.text = "להפעיל קריאת צ'אט (נגישות)"; setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) } })
+        }
+        Style.paint(warn, resources.displayMetrics.density)
+    }
+
+    private fun refresh() {
         Thread {
             Fs.flush(this)
             try { Filter.process(this) } catch (_: Exception) {}
             val unclear = Filter.unclear(this)
             val waitingN = Filter.waitingCount(this)
-            ui.post { showUnclear(unclear, waitingN) }
             val t = Fs.tickets(this)
-            val uid = Fs.uid(this)
             val pend = Fs.pending(this)
-            ui.post { show(t, uid, pend) }
+            ui.post {
+                showUnclear(unclear, waitingN)
+                if (t != null) all = t
+                footer.text = listOf(Fs.lastStatus, if (pend > 0) "ממתינות בטלפון: $pend" else "",
+                    if (SheetSync.on(this)) SheetSync.lastNote else "", ScreenReader.lastNote).filter { it.isNotBlank() }.joinToString(" · ")
+                if (t == null && all.isEmpty()) { list.removeAllViews(); list.addView(text(14f, color = Style.T.muted).apply { this.text = "אין חיבור כרגע." }) }
+                else render()
+            }
+            if (t != null) {
+                try { Enricher.step(this, t) } catch (_: Exception) {}
+                try { SheetSync.maybe(this) } catch (_: Exception) {}
+            }
         }.start()
-        ui.postDelayed({ tick() }, 5000)
     }
 
-    private fun show(t: List<Fs.Ticket>?, uid: String, pend: Int) {
-        idLine.text = if (uid.isEmpty()) "מתחבר ל-Firebase..." else "מזהה הטלפון: $uid"
-        val s = StringBuilder(Fs.lastStatus)
-        if (pend > 0) s.append(if (s.isEmpty()) "" else " · ").append("ממתינות בטלפון: $pend")
-        status.text = s.toString()
+    /** The tickets of the chosen status, after the search: urgent first, then the longest waiting. */
+    private fun shown(): List<Fs.Ticket> {
+        val q = query
+        val qd = q.filter { it.isDigit() }
+        return all.filter { it.status == status }
+            .filter { q.isEmpty() || it.name.contains(q) || it.summary.contains(q) || it.lastText.contains(q) || it.div.contains(q) || it.dep.contains(q) ||
+                it.aliases.any { a -> a.contains(q) } || (qd.length >= 3 && it.phone.filter { c -> c.isDigit() }.contains(qd)) }
+            .sortedWith(compareByDescending<Fs.Ticket> { it.urgent }.thenBy { it.updated })
+    }
+
+    private fun render() {
+        stabs.removeAllViews()
+        for ((k, l) in Fs.STATUSES) {
+            val n = all.count { it.status == k }
+            val on = k == status
+            stabs.addView(TextView(this).apply {
+                text = "$l  $n"; textSize = 13f; setTextColor(if (on) Style.T.onAccent else Style.T.text)
+                if (on) typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); if (on) setColor(Style.T.accent) else { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) } }
+                setOnClickListener { status = k; render() }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        }
         list.removeAllViews()
-        if (t == null) {
-            list.addView(text(14f, color = Style.T.muted).apply { this.text = "עוד אין חיבור לרשימה." })
-            return
+        val items = shown()
+        if (items.isEmpty()) list.addView(text(14f, color = Style.T.muted).apply {
+            this.text = if (query.isNotEmpty()) "לא נמצאו פניות" else "אין כאן פניות כרגע"; gravity = Gravity.CENTER; setPadding(0, dp(30), 0, dp(30))
+        }, LinearLayout.LayoutParams(-1, -2))
+        for (t in items) list.addView(ticketCard(t), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    private fun ago(h: Long) = when { h < 1 -> "עכשיו"; h < 24 -> "לפני $h שע'"; else -> "לפני ${h / 24} ימים" }
+
+    private fun ticketCard(t: Fs.Ticket): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setStroke(dp(1), Style.T.border); setColor(Style.T.surface) }
         }
-        if (t.isEmpty()) {
-            list.addView(text(14f, color = Style.T.muted).apply { this.text = "עוד לא הגיעו פניות. שלח הודעת וואטסאפ לבדיקה." })
-            return
-        }
-        for (k in t) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat(); setStroke(dp(1), Style.T.border); setColor(Style.T.surface)
+        val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        r1.addView(text(16f, true).apply { this.text = t.name; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (t.urgent) r1.addView(TextView(this).apply {
+            text = "דחוף"; textSize = 11f; setTextColor(0xFFFFFFFF.toInt()); setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.T.danger) }
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        r1.addView(text(11f, color = Style.T.muted).apply { this.text = ago(t.hours()) })
+        card.addView(r1)
+        card.addView(text(14f, color = Style.T.sub).apply { this.text = t.summary.ifBlank { t.lastText }; maxLines = 2; setPadding(0, dp(3), 0, dp(5)) })
+        val r3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        r3.addView(TextView(this).apply {
+            text = if (t.div.isEmpty()) "בלי מחלקה" else t.div + (if (t.dep.isEmpty()) "" else " · ${t.dep}")
+            textSize = 11f; setTextColor(Style.T.text); setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.T.soft) }
+        })
+        val icons = t.srcs.mapNotNull { when (it) { "wa" -> "וואטסאפ"; "mail" -> "מייל"; else -> null } }.joinToString(" · ") +
+            (if (t.calls > 0) "  📞 ${t.calls}" else "")
+        r3.addView(text(11f, color = Style.T.muted).apply { this.text = "  $icons" }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (t.stale) r3.addView(text(11f, color = Style.T.muted).apply { this.text = "• שבוע בלי תזוזה" })
+        card.addView(r3)
+        swipe(card, t)
+        return card
+    }
+
+    /** Right: close. Left: transfer to a department. A light tap opens the ticket. */
+    private fun swipe(v: View, t: Fs.Ticket) {
+        var x0 = 0f; var dx = 0f; var moved = false
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { x0 = e.rawX; dx = 0f; moved = false; true }
+                MotionEvent.ACTION_MOVE -> {
+                    dx = e.rawX - x0
+                    if (Math.abs(dx) > dp(10)) { moved = true; view.parent.requestDisallowInterceptTouchEvent(true) }
+                    view.translationX = dx; view.alpha = 1f - minOf(0.5f, Math.abs(dx) / (view.width.coerceAtLeast(1) * 1.5f)); true
                 }
-            }
-            card.setOnClickListener { startActivity(Intent(this, TicketActivity::class.java).putExtra("name", k.name)) }
-            card.addView(text(16f, true).apply { this.text = k.name })
-            card.addView(text(14f).apply { this.text = k.lastText; maxLines = 3 })
-            card.addView(text(12f, color = Style.T.muted).apply {
-                this.text = "${k.source} · ${k.count} הודעות · ${local(k.updated)}"
-            })
-            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        }
-    }
-
-    // ---------- tabs ----------
-
-    private fun tab(label: String, onClick: () -> Unit) = TextView(this).apply {
-        text = label
-        textSize = 15f
-        gravity = Gravity.CENTER
-        setOnClickListener { onClick() }
-    }
-
-    private fun styleTabs() {
-        for ((t, on) in listOf(tabInbox to (!onDepts && !onSettings), tabDepts to (onDepts && !onSettings), tabSettings to onSettings)) {
-            t.setTextColor(if (on) Style.T.onAccent else Style.T.text)
-            t.typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            t.background = GradientDrawable().apply {
-                cornerRadius = dp(19).toFloat()
-                if (on) setColor(Style.T.accent) else { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    view.animate().translationX(0f).alpha(1f).setDuration(150).start()
+                    if (e.actionMasked == MotionEvent.ACTION_UP) when {
+                        dx > dp(90) -> closeTicket(t)
+                        dx < -dp(90) -> Dialogs.transfer(this, t) { refresh() }
+                        !moved -> startActivity(Intent(this, TicketActivity::class.java).putExtra("id", t.id))
+                    }
+                    true
+                }
+                else -> false
             }
         }
     }
 
-    private fun showTab(depts: Boolean) {
-        onDepts = depts
-        onSettings = false
-        setBox.visibility = View.GONE
-        inboxBox.visibility = if (depts) View.GONE else View.VISIBLE
-        deptBox.visibility = if (depts) View.VISIBLE else View.GONE
-        styleTabs()
-        if (depts) loadDepts()
+    private fun closeTicket(t: Fs.Ticket) {
+        Thread {
+            val ok = Fs.updateTicket(this, t.id, mapOf("status" to "closed", "note" to "נסגרה בהחלקה"))
+            ui.post {
+                Toast.makeText(this, if (ok) "הפנייה של ${t.name} נסגרה. אפשר לפתוח שוב מלשונית סגורות." else "לא נשמר", Toast.LENGTH_LONG).show()
+                refresh()
+            }
+        }.start()
+    }
+
+    private fun newTicket() {
+        val name = EditText(this).apply { hint = "שם (כמו בוואטסאפ)"; textDirection = View.TEXT_DIRECTION_RTL }
+        val what = EditText(this).apply { hint = "מה הבקשה"; textDirection = View.TEXT_DIRECTION_RTL; minLines = 2 }
+        val phone = EditText(this).apply { hint = "טלפון (לא חובה)"; inputType = InputType.TYPE_CLASS_PHONE }
+        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(name); addView(what); addView(phone) }
+        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("פנייה חדשה").setView(f)
+            .setPositiveButton("פתיחה") { _, _ ->
+                val n = name.text.toString().trim(); if (n.isEmpty()) return@setPositiveButton
+                Thread {
+                    val id = Fs.newTicket(this, n, what.text.toString().trim())
+                    Fs.dropIndex()
+                    val p = phone.text.toString().trim()
+                    if (p.isNotEmpty()) { Thread.sleep(1500); Fs.updateTicket(this, Fs.idFor(this, n), mapOf("phone" to p)) }
+                    ui.post { status = "new"; refresh() }
+                }.start()
+            }.setNegativeButton("ביטול", null).show()
+        Style.paint(f, resources.displayMetrics.density)
+    }
+
+    private fun menu() {
+        val items = arrayOf("ייצוא הרשימה שעל המסך לאקסל", "ייצוא כל הפניות לאקסל", "סנכרון עם הגיליון עכשיו", "אשף הפתיחה")
+        AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
+            when (i) {
+                0 -> Export.tickets(this, shown(), Fs.STATUSES.firstOrNull { it.first == status }?.second ?: "")
+                1 -> Export.tickets(this, all.sortedBy { it.status }, "הכול")
+                2 -> if (!SheetSync.on(this)) Toast.makeText(this, "אין עדיין חלון לגיליון. מגדירים בהגדרות.", Toast.LENGTH_LONG).show()
+                     else Thread { SheetSync.sync(this); ui.post { Toast.makeText(this, SheetSync.lastNote, Toast.LENGTH_LONG).show(); refresh() } }.start()
+                3 -> startActivity(Intent(this, WizardActivity::class.java))
+            }
+        }.show()
+    }
+
+    // ---------- voice commands ----------
+
+    private fun listen() {
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "he-IL")
+            .putExtra(RecognizerIntent.EXTRA_PROMPT, "למשל: תסגור את הפנייה של דנה כהן")
+        try { startActivityForResult(i, 11) } catch (e: Exception) {
+            Toast.makeText(this, "זיהוי הדיבור של הטלפון לא זמין", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun heard(said: String) {
+        val wait = AlertDialog.Builder(this, Style.dialogTheme()).setMessage("שמעתי: \"$said\"\nמבין...").show()
+        Thread {
+            val t = if (all.isNotEmpty()) all else (Fs.tickets(this) ?: emptyList())
+            val d = Fs.depts(this) ?: emptyList()
+            val cmd = Voice.understand(this, said, t, d)
+            ui.post { wait.dismiss(); confirm(said, cmd) }
+        }.start()
+    }
+
+    private fun confirm(said: String, cmd0: Voice.Cmd) {
+        var cmd = cmd0
+        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        f.addView(text(12f, color = Style.T.muted).apply { this.text = "שמעתי: \"$said\"" })
+        f.addView(text(16f).apply { this.text = Voice.describe(cmd); setPadding(0, dp(8), 0, dp(4)) })
+        val name = EditText(this).apply { setText(cmd.name); hint = "שם לפנייה" }
+        if (cmd.action == "open") f.addView(name)
+        val miss = Voice.missing(cmd)
+        if (miss.isNotEmpty() && cmd.action != "open") f.addView(text(13f, color = Style.T.warn).apply { this.text = miss })
+        val b = AlertDialog.Builder(this, Style.dialogTheme()).setTitle("זה מה שהבנתי").setView(f)
+            .setNegativeButton("ביטול", null).setNeutralButton("שוב") { _, _ -> listen() }
+        if (miss.isEmpty() || cmd.action == "open") b.setPositiveButton("לבצע") { _, _ ->
+            if (cmd.action == "open") cmd = cmd.copy(name = name.text.toString().trim())
+            if (Voice.missing(cmd).isNotEmpty()) { Toast.makeText(this, Voice.missing(cmd), Toast.LENGTH_LONG).show(); return@setPositiveButton }
+            if (cmd.action == "transfer") { Dialogs.transfer(this, cmd.ticket!!, cmd.dept) { refresh() }; return@setPositiveButton }
+            Thread { val r = Voice.run(this, cmd); ui.post { Toast.makeText(this, r, Toast.LENGTH_LONG).show(); refresh(); if (tab == "tasks") loadTasks() } }.start()
+        }
+        b.show()
+        Style.paint(f, resources.displayMetrics.density)
+    }
+
+    // ---------- manager tasks ----------
+
+    private lateinit var taskList: LinearLayout
+
+    private fun buildTasks() {
+        tasksBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tasksBox.addView(text(12f, color = Style.T.muted).apply {
+            this.text = "הודעות מהמנהל (כפי שהוגדר בהגדרות) נכנסות לכאן ולא לפניות. לחיצה על העדיפות מחליפה אותה."
+            setPadding(0, 0, 0, dp(6))
+        })
+        tasksBox.addView(Button(this).apply { this.text = "+ משימה חדשה"; setOnClickListener { newTask() } })
+        taskList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tasksBox.addView(ScrollView(this).apply { addView(taskList) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        Style.paint(tasksBox, resources.displayMetrics.density)
+    }
+
+    private fun loadTasks() {
+        Thread {
+            val t = Fs.tasks(this)
+            ui.post { showTasks(t) }
+        }.start()
+    }
+
+    private fun showTasks(t: List<Fs.Task>?) {
+        taskList.removeAllViews()
+        if (t == null) { taskList.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור כרגע." }); return }
+        val open = t.filter { !it.done }.sortedWith(compareByDescending<Fs.Task> { it.prio == "urgent" }.thenByDescending { it.created })
+        val done = t.filter { it.done }
+        if (open.isEmpty()) taskList.addView(text(14f, color = Style.T.muted).apply { this.text = "אין משימות פתוחות"; setPadding(0, dp(16), 0, dp(16)) })
+        open.forEach { taskList.addView(taskRow(it), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
+        if (done.isNotEmpty()) {
+            taskList.addView(text(13f, true, Style.T.muted).apply { this.text = "בוצעו"; setPadding(0, dp(10), 0, dp(6)) })
+            done.take(30).forEach { taskList.addView(taskRow(it), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
+        }
+    }
+
+    private fun taskRow(k: Fs.Task): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP
+            setPadding(dp(12), dp(10), dp(12), dp(10)); alpha = if (k.done) 0.55f else 1f
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setStroke(dp(1), Style.T.border); setColor(Style.T.surface) }
+        }
+        row.addView(CheckBox(this).apply {
+            isChecked = k.done
+            setOnCheckedChangeListener { _, c -> Thread { Fs.saveTask(this@MainActivity, k.copy(done = c)); ui.post { loadTasks() } }.start() }
+        })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(15f).apply { this.text = k.text })
+        val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, 0) }
+        if (k.prio == "urgent" && !k.done) meta.addView(text(11f, true, Style.T.danger).apply { this.text = "📌 מוצמד  " })
+        meta.addView(TextView(this).apply {
+            text = Tasks.label(k.prio); textSize = 12f
+            setTextColor(if (k.prio == "urgent") 0xFFFFFFFF.toInt() else Style.T.text)
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(if (k.prio == "urgent") Style.T.danger else Style.T.soft) }
+            setOnClickListener { Thread { Fs.saveTask(this@MainActivity, k.copy(prio = Tasks.next(k.prio))); ui.post { loadTasks() } }.start() }
+        })
+        val bits = listOfNotNull(k.due.takeIf { it.isNotBlank() }?.let { "יעד: $it" },
+            when (k.src) { "wa" -> "מוואטסאפ"; "mail" -> "ממייל"; "voice" -> "בפקודה קולית"; else -> "ידני" },
+            Export.local(k.created, "dd/MM"))
+        meta.addView(text(12f, color = Style.T.muted).apply { this.text = "  " + bits.joinToString(" · ") })
+        col.addView(meta)
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        row.setOnLongClickListener {
+            AlertDialog.Builder(this, Style.dialogTheme()).setMessage("למחוק את המשימה?")
+                .setPositiveButton("מחיקה") { _, _ -> Thread { Fs.deleteTask(this, k.id); ui.post { loadTasks() } }.start() }
+                .setNegativeButton("ביטול", null).show(); true
+        }
+        return row
+    }
+
+    private fun newTask() {
+        val t = EditText(this).apply { hint = "מה צריך לעשות"; textDirection = View.TEXT_DIRECTION_RTL; minLines = 2 }
+        var prio = "normal"
+        val sp = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, Tasks.PRIOS.map { it.second })
+            setSelection(1)
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) { prio = Tasks.PRIOS[pos].first }
+                override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+            }
+        }
+        val due = EditText(this).apply { hint = "תאריך יעד (לא חובה), למשל: מחר"; textDirection = View.TEXT_DIRECTION_RTL }
+        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(t); addView(sp); addView(due)
+            addView(text(12f, color = Style.T.muted).apply { this.text = "אפשר גם לשתף הודעה מוואטסאפ להמוקד שלי ולבחור \"שמירה כמשימת מנהל\"." }) }
+        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("משימה חדשה").setView(f)
+            .setPositiveButton("הוספה") { _, _ ->
+                val s = t.text.toString().trim(); if (s.isEmpty()) return@setPositiveButton
+                val k = Fs.Task(Fs.newId(), s, prio, due.text.toString().trim(), "hand", false, Fs.nowTs(), Profile.manager(this).name)
+                Thread { Fs.saveTask(this, k); ui.post { loadTasks() } }.start()
+            }.setNegativeButton("ביטול", null).show()
+        Style.paint(f, resources.displayMetrics.density)
+    }
+
+    // ---------- departments (screen) ----------
+
+    private fun buildDepts() {
+        deptBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        deptBox.addView(text(12f, color = Style.T.muted).apply {
+            this.text = "אגפים ומחלקות ואנשי הקשר בהם. מכאן ההעברה תדע למי לשלוח, וג'מיני יודע לאן לסווג."
+            setPadding(0, dp(2), 0, dp(8))
+        })
+        deptList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val deptInner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        deptInner.addView(deptList)
+        deptInner.addView(Button(this).apply { this.text = "+ אגף חדש"; isAllCaps = false; setOnClickListener { editDept(null) } })
+        deptBox.addView(ScrollView(this).apply { addView(deptInner) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        Style.paint(deptBox, resources.displayMetrics.density)
     }
 
     // ---------- departments ----------
@@ -248,6 +503,7 @@ class MainActivity : Activity() {
     private fun loadDepts() {
         deptList.removeAllViews()
         deptList.addView(text(14f, color = Style.T.muted).apply { this.text = "טוען מחלקות..." })
+        Ai.dropDepts()
         Thread {
             val d = Fs.depts(this)
             ui.post { showDepts(d) }
@@ -431,30 +687,11 @@ class MainActivity : Activity() {
         Style.paint(form, resources.displayMetrics.density)
     }
 
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 7 || resultCode != RESULT_OK) return
-        val uri: Uri = data?.data ?: return
-        val target = pickTarget ?: return
-        try {
-            contentResolver.query(uri, arrayOf(
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val (contact, phone) = target
-                    if (contact.text.isBlank()) contact.setText(c.getString(0) ?: "")
-                    phone.setText(c.getString(1) ?: "")
-                }
-            }
-        } catch (_: Exception) {
-        }
-    }
-
     // ---------- the "לא ברור" list ----------
 
     private fun showUnclear(items: List<Filter.Pending>, waitingN: Int) {
         unclearBox.removeAllViews()
+        if (status != "new") return
         if (waitingN > 0) unclearBox.addView(text(12f, color = Style.T.muted).apply {
             this.text = "$waitingN שיחות מחכות 10 דקות שקט לפני שנבדק אם זו פנייה"
             setPadding(0, 0, 0, dp(6))
@@ -485,73 +722,235 @@ class MainActivity : Activity() {
 
     // ---------- settings ----------
 
-    private fun showSettings() {
-        onSettings = true
-        inboxBox.visibility = View.GONE; deptBox.visibility = View.GONE; setBox.visibility = View.VISIBLE
-        styleTabs()
+    private fun h(s: String) = text(16f, true).apply { this.text = s; setPadding(0, dp(16), 0, dp(2)) }
+    private fun small(s: String) = text(12f, color = Style.T.muted).apply { this.text = s }
+    private fun edit(hint: String, v: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).apply {
+        this.hint = hint; setText(v); inputType = type; textDirection = View.TEXT_DIRECTION_RTL
+    }
+    private fun btn(l: String, f: () -> Unit) = Button(this).apply { this.text = l; isAllCaps = false; setOnClickListener { f() } }
+    private fun saved() = Toast.makeText(this, "נשמר", Toast.LENGTH_SHORT).show()
+
+    private fun spin(items: List<String>, pick: Int, on: (Int) -> Unit) = Spinner(this).apply {
+        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, items)
+        setSelection(pick.coerceIn(0, maxOf(0, items.size - 1)))
+        onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) = on(pos)
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+    }
+
+    private lateinit var famBox: LinearLayout
+
+    private fun buildSettings() {
         setBox.removeAllViews()
-        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        inner.addView(text(16f, true).apply { this.text = "סגנון" })
-        val styles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(14)) }
+        val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(30)) }
+
+        inner.addView(h("עליי"))
+        val me = edit("איך לקרוא לך (בפנייה, ליד התשובות שלך)", Profile.me(this))
+        val org = edit("איפה אתה עובד, במילים קצרות (בשביל הבינה המלאכותית)", Profile.org(this))
+        inner.addView(me); inner.addView(org)
+        inner.addView(btn("שמירה") { Profile.setMe(this, me.text.toString()); Profile.setOrg(this, org.text.toString()); saved() })
+
+        inner.addView(h("המנהל"))
+        inner.addView(small("הודעות ממנו בוואטסאפ או במייל נכנסות ל\"משימות מנהל\" ולא לפניות. אפשר להחליף מתי שרוצים."))
+        val m = Profile.manager(this)
+        val mn = edit("השם שלו כמו שהוא שמור בטלפון", m.name)
+        val mp = edit("טלפון", m.phone, InputType.TYPE_CLASS_PHONE)
+        val mm = edit("מייל", m.mail, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        inner.addView(mn); inner.addView(mp); inner.addView(mm)
+        inner.addView(btn("שמירת המנהל") { Profile.setManager(this, Profile.Manager(mn.text.toString(), mp.text.toString(), mm.text.toString())); saved() })
+
+        inner.addView(h("תיבות מייל"))
+        inner.addView(small("מייל חדש בתיבה שמופיעה כאן נקרא מההתראה בטלפון ועובר את אותו סינון של הוואטסאפ. חיבור ישיר לתיבה עוד לא זמין בגרסה הזאת."))
+        val boxes = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun drawBoxes() {
+            boxes.removeAllViews()
+            val list = Profile.boxes(this)
+            if (list.isEmpty()) boxes.addView(small("אין עדיין תיבות. בלי תיבה, מיילים לא נקלטים."))
+            list.forEachIndexed { i, b ->
+                val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
+                val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                c.addView(text(14f).apply { this.text = b.name.ifBlank { b.address.ifBlank { if (b.type == "gmail") "ג'ימייל" else "אאוטלוק" } } })
+                c.addView(text(12f, color = Style.T.muted).apply { this.text = (if (b.type == "gmail") "ג'ימייל" else "אאוטלוק") + " · ${b.kind}" + (if (b.address.isNotBlank()) " · ${b.address}" else "") })
+                r.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
+                r.addView(text(12f, true, Style.T.muted).apply { this.text = "דרך התראות  " })
+                r.addView(btn("הסרה") { Profile.setBoxes(this, Profile.boxes(this).filterIndexed { j, _ -> j != i }); drawBoxes() })
+                boxes.addView(r)
+            }
+            Style.paint(boxes, resources.displayMetrics.density)
+        }
+        drawBoxes()
+        inner.addView(boxes)
+        inner.addView(btn("+ תיבת מייל") { addBox { drawBoxes() } })
+
+        inner.addView(h("סגנון"))
+        val styles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
         for ((k, pal) in Style.ALL) {
             val on = Style.key(this) == k
             styles.addView(TextView(this).apply {
                 this.text = pal.name; textSize = 14f; gravity = Gravity.CENTER
-                setTextColor(if (on) pal.onAccent else pal.text)
-                if (on) typeface = Typeface.DEFAULT_BOLD
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(19).toFloat(); setColor(if (on) pal.accent else pal.surface); setStroke(dp(1), pal.border)
-                }
+                setTextColor(if (on) pal.onAccent else pal.text); if (on) typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply { cornerRadius = dp(19).toFloat(); setColor(if (on) pal.accent else pal.surface); setStroke(dp(1), pal.border) }
                 setOnClickListener { Style.set(this@MainActivity, k); getSharedPreferences("crmnew", MODE_PRIVATE).edit().putBoolean("openSettings", true).apply(); recreate() }
             }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
         }
         inner.addView(styles)
-        inner.addView(text(16f, true).apply { this.text = "מפתח Gemini" })
-        inner.addView(text(12f, color = Style.T.muted).apply {
-            this.text = "בלי מפתח, כל הודעה שאינה רעש ברור נכנסת ל\"לא ברור\" ומחכה לסימון שלך. המפתח נשמר רק בטלפון."
-        })
-        val key = EditText(this).apply {
-            hint = if (Ai.geminiKey(this@MainActivity).isBlank()) "להדביק כאן את המפתח" else "יש מפתח שמור"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        inner.addView(key)
+
+        inner.addView(h("בינה מלאכותית"))
+        inner.addView(small("המפתחות נשמרים רק בטלפון. לפני כל שליחה מוסתרים ת\"ז, טלפונים, מיילים וכתובות, ושם התושב לא נשלח."))
+        val gk = edit(if (Ai.geminiKey(this).isBlank()) "מפתח Gemini" else "יש מפתח Gemini שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val ck = edit(if (Ai.claudeKey(this).isBlank()) "מפתח Claude (לא חובה)" else "יש מפתח Claude שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        inner.addView(gk); inner.addView(ck)
         val keyStatus = text(13f).apply { setPadding(0, dp(4), 0, dp(4)) }
-        inner.addView(Button(this).apply {
-            this.text = "שמירה ובדיקה"; isAllCaps = false
-            setOnClickListener {
-                if (key.text.isNotBlank()) Ai.setGeminiKey(this@MainActivity, key.text.toString())
-                key.setText(""); key.hint = "יש מפתח שמור"
-                keyStatus.text = "בודק..."
-                Thread { val r = Ai.test(this@MainActivity); ui.post { keyStatus.text = r } }.start()
-            }
+        inner.addView(btn("שמירה ובדיקה") {
+            if (gk.text.isNotBlank()) Ai.setGeminiKey(this, gk.text.toString())
+            if (ck.text.isNotBlank()) Ai.setClaudeKey(this, ck.text.toString())
+            gk.setText(""); ck.setText("")
+            keyStatus.text = "בודק..."
+            Thread { val r = Ai.test(this); ui.post { keyStatus.text = r } }.start()
         })
         inner.addView(keyStatus)
-
-        inner.addView(text(16f, true).apply { this.text = "משפחה וחברים"; setPadding(0, dp(14), 0, 0) })
-        inner.addView(text(12f, color = Style.T.muted).apply {
-            this.text = "שם אחד בכל שורה, בדיוק כמו בוואטסאפ. מהם לא נפתחות פניות לעולם."
-        })
-        val fam = EditText(this).apply {
-            setText(Filter.family(this@MainActivity).sorted().joinToString("\n"))
-            minLines = 4; gravity = Gravity.TOP or Gravity.START
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-        }
-        inner.addView(fam)
-        inner.addView(Button(this).apply {
-            this.text = "שמירת הרשימה"; isAllCaps = false
-            setOnClickListener {
-                Filter.setFamily(this@MainActivity, fam.text.toString().lines().toSet())
-                Toast.makeText(this@MainActivity, "נשמר", Toast.LENGTH_SHORT).show()
+        val modes = listOf("gemini" to "רק Gemini", "claude" to "רק Claude", "split" to "שניהם, לפי עבודה")
+        val jobsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun drawJobs() {
+            jobsBox.removeAllViews()
+            if (Ai.mode(this) != "split") return
+            for ((job, label) in Ai.JOBS) {
+                val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                r.addView(text(13f).apply { this.text = label }, LinearLayout.LayoutParams(0, -2, 1f))
+                r.addView(spin(listOf("Gemini", "Claude"), if (Ai.jobProvider(this, job) == "claude") 1 else 0) { Ai.setJobProvider(this, job, if (it == 1) "claude" else "gemini") })
+                jobsBox.addView(r)
             }
+            jobsBox.addView(small("תמלול הודעות קוליות תמיד ב-Gemini, כי Claude לא מקבל הקלטות. אם אחד עמוס, השני נכנס במקומו."))
+        }
+        inner.addView(spin(modes.map { it.second }, modes.indexOfFirst { it.first == Ai.mode(this) }.coerceAtLeast(0)) { Ai.setMode(this, modes[it].first); drawJobs() })
+        inner.addView(jobsBox)
+        drawJobs()
+
+        inner.addView(h("תמלול הודעות קוליות"))
+        inner.addView(small(if (VoiceNotes.isOn(this)) "פעיל. תיקייה: ${VoiceNotes.folderNames(this)}. הודעה קולית מתושב נכתבת במילים ועוברת את הסינון."
+            else "בוחרים פעם אחת את תיקיית ההודעות הקוליות של וואטסאפ. האפליקציה קוראת רק אותה, לא את שאר הטלפון. התמלול ב-Gemini."))
+        inner.addView(btn(if (VoiceNotes.isOn(this)) "הוספת תיקייה נוספת" else "בחירת התיקייה של וואטסאפ עסקי") { pickVoice(true) })
+        inner.addView(btn("בחירת התיקייה של וואטסאפ רגיל") { pickVoice(false) })
+        if (VoiceNotes.isOn(this)) inner.addView(btn("ביטול התמלול") { VoiceNotes.clear(this); buildSettings() })
+
+        inner.addView(h("חלון לגיליון גוגל"))
+        inner.addView(small("הפניות והמשימות נכתבות לגיליון בדרייב שלך כל כמה דקות. מי שיש לו גישה לגיליון, גם סוכן בינה מלאכותית, יכול לקרוא אותן ולבקש שינוי סטטוס, הערה או מחלקה בלשונית \"בקשות שינוי\". מהגיליון אי אפשר לשלוח הודעה לאף אחד."))
+        val su = edit("כתובת ה-Web app של הגיליון", SheetSync.url(this), InputType.TYPE_TEXT_VARIATION_URI)
+        val sc = edit("קוד החיבור מלשונית \"חיבור\"", SheetSync.code(this))
+        inner.addView(su); inner.addView(sc)
+        val sheetStatus = text(13f).apply { this.text = SheetSync.lastNote }
+        inner.addView(btn("שמירה וסנכרון") {
+            SheetSync.set(this, su.text.toString(), sc.text.toString())
+            sheetStatus.text = "מסנכרן..."
+            Thread { SheetSync.sync(this); ui.post { sheetStatus.text = SheetSync.lastNote } }.start()
         })
+        inner.addView(sheetStatus)
+
+        inner.addView(h("משפחה וחברים"))
+        inner.addView(small("מהם לא נפתחות פניות, ושיחות שלא נענו מהם לא נרשמות."))
+        famBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        inner.addView(famBox)
+        drawFamily()
+        val famRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        famRow.addView(btn("+ מאנשי הקשר") {
+            try { startActivityForResult(Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI), 8) }
+            catch (e: Exception) { Toast.makeText(this, "אנשי הקשר לא נפתחו", Toast.LENGTH_SHORT).show() }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+        famRow.addView(btn("+ בהקלדה") {
+            val e = edit("השם בדיוק כמו בוואטסאפ", "")
+            AlertDialog.Builder(this, Style.dialogTheme()).setView(LinearLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(e, LinearLayout.LayoutParams(-1, -2)) })
+                .setPositiveButton("הוספה") { _, _ -> Filter.setFamily(this, Filter.family(this) + e.text.toString()); drawFamily() }
+                .setNegativeButton("ביטול", null).show()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        inner.addView(famRow)
+
+        inner.addView(h("הרשאות"))
+        inner.addView(btn("גישה לאנשי הקשר (לפתיחת הצ'אט הנכון)") { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 21) })
+        if (Build.VERSION.SDK_INT >= 33) inner.addView(btn("התראות של האפליקציה (משימות דחופות ותזכורות)") { requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 22) })
+        inner.addView(btn("גישה להתראות (קליטה)") { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) })
+        inner.addView(btn("קריאת צ'אט (נגישות)") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+
+        inner.addView(h("עוד"))
+        inner.addView(btn("ייצוא כל הפניות לאקסל") { Export.tickets(this, all.sortedBy { it.status }, "הכול") })
+        inner.addView(btn("אשף הפתיחה") { startActivity(Intent(this, WizardActivity::class.java)) })
+        inner.addView(small("מזהה הטלפון: ${Fs.uid(this)}").apply { setTextIsSelectable(true); setPadding(0, dp(10), 0, 0) })
+
         setBox.addView(ScrollView(this).apply { addView(inner) }, LinearLayout.LayoutParams(-1, -1))
         Style.paint(inner, resources.displayMetrics.density)
     }
 
-    private fun local(iso: String): String = try {
-        val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
-        f.timeZone = java.util.TimeZone.getTimeZone("UTC")
-        val d = f.parse(iso.take(19))!!
-        java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(d)
-    } catch (e: Exception) { "" }
+    private fun drawFamily() {
+        famBox.removeAllViews()
+        val f = Filter.family(this).sorted()
+        if (f.isEmpty()) famBox.addView(small("הרשימה ריקה"))
+        for (n in f) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            r.addView(text(14f).apply { this.text = n }, LinearLayout.LayoutParams(0, -2, 1f))
+            r.addView(btn("הסרה") { Filter.setFamily(this, Filter.family(this) - n); drawFamily() })
+            famBox.addView(r)
+        }
+        Style.paint(famBox, resources.displayMetrics.density)
+    }
+
+    private fun addBox(done: () -> Unit) {
+        var type = "gmail"; var kind = "עבודה"
+        val name = edit("שם לתיבה, למשל: מייל עבודה", "")
+        val addr = edit("כתובת המייל (עוזר להבחין בין כמה תיבות)", "", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        f.addView(spin(listOf("ג'ימייל", "אאוטלוק"), 0) { type = if (it == 0) "gmail" else "outlook" })
+        f.addView(spin(listOf("עבודה", "פרטי"), 0) { kind = if (it == 0) "עבודה" else "פרטי" })
+        f.addView(name); f.addView(addr)
+        f.addView(small("המיילים נקראים מההתראות של אפליקציית המייל בטלפון, ולכן ההתראות שלה צריכות להיות פעילות."))
+        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("תיבת מייל").setView(f)
+            .setPositiveButton("הוספה") { _, _ ->
+                Profile.setBoxes(this, Profile.boxes(this) + Profile.Box(name.text.toString().trim(), type, addr.text.toString().trim(), kind))
+                done()
+            }.setNegativeButton("ביטול", null).show()
+        Style.paint(f, resources.displayMetrics.density)
+    }
+
+    private fun pickVoice(business: Boolean) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, VoiceNotes.initialUri(business))
+        try { startActivityForResult(i, 12) } catch (e: Exception) { Toast.makeText(this, "בחירת התיקייה לא נפתחה", Toast.LENGTH_SHORT).show() }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        when (requestCode) {
+            7 -> pickedDeptContact(data?.data ?: return)
+            8 -> {
+                val uri = data?.data ?: return
+                try {
+                    contentResolver.query(uri, arrayOf(ContactsContract.Contacts.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) { Filter.setFamily(this, Filter.family(this) + (c.getString(0) ?: "")); drawFamily()
+                            Toast.makeText(this, "נוסף. אפשר להוסיף עוד.", Toast.LENGTH_SHORT).show() }
+                    }
+                } catch (_: Exception) {}
+            }
+            11 -> data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { heard(it) }
+            12 -> {
+                val uri = data?.data ?: return
+                Toast.makeText(this, if (VoiceNotes.add(this, uri)) "תמלול הודעות קוליות פעיל" else "זו לא תיקיית ההודעות הקוליות של וואטסאפ", Toast.LENGTH_LONG).show()
+                if (tab == "settings") buildSettings()
+            }
+        }
+    }
+
+    private fun pickedDeptContact(uri: Uri) {
+        val target = pickTarget ?: return
+        try {
+            contentResolver.query(uri, arrayOf(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val (contact, phone) = target
+                    if (contact.text.isBlank()) contact.setText(c.getString(0) ?: "")
+                    phone.setText(c.getString(1) ?: "")
+                }
+            }
+        } catch (_: Exception) {}
+    }
 }

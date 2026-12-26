@@ -178,8 +178,7 @@ object Filter {
     /** "request", "noise", "unclear", or "retry" (the AI could not be reached), with a short reason. */
     fun judge(c: Context, sender: String, texts: List<String>): Pair<String, String> {
         if (texts.all { isNoise(it) }) return "noise" to ""
-        val key = Ai.geminiKey(c)
-        if (key.isBlank()) return "unclear" to "אין מפתח Gemini, לכן כל הודעה שאינה רעש מחכה לסימון שלך"
+        if (!Ai.anyKey(c)) return "unclear" to "אין מפתח של בינה מלאכותית, לכן כל הודעה שאינה רעש מחכה לסימון שלך"
         return Ai.judge(c, sender, texts.map { mask(it) })
     }
 }

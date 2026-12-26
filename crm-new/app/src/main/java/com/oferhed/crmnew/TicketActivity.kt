@@ -1,105 +1,235 @@
 package com.oferhed.crmnew
 
+import android.Manifest
 import android.app.Activity
-import android.graphics.Color
-import android.graphics.Typeface
+import android.app.AlertDialog
+import android.content.pm.PackageManager
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
 
-/** One ticket: the whole conversation, oldest first. Ofer's messages on one side, the resident's on the other. */
+/**
+ * One ticket: status, division and department, what happened by itself, the actions
+ * (chat, mail, transfer, draft, note, reminder, merge, export) and the whole conversation.
+ */
 class TicketActivity : Activity() {
 
     private val ui = Handler(Looper.getMainLooper())
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private lateinit var head: LinearLayout
+    private lateinit var list: LinearLayout
+    private lateinit var scroll: ScrollView
+    private var t: Fs.Ticket? = null
+    private var msgs: List<Fs.Line> = emptyList()
+    private var id = ""
+    private var pendingChat = false
+
+    private fun text(size: Float, bold: Boolean = false, color: Int = Style.T.text) = TextView(this).apply {
+        textSize = size; setTextColor(color); if (bold) typeface = Style.title(); textDirection = View.TEXT_DIRECTION_RTL
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Style.apply(this, false)
         super.onCreate(savedInstanceState)
-        val person = intent.getStringExtra("name") ?: return finish()
+        id = intent.getStringExtra("id")?.takeIf { it.isNotEmpty() } ?: intent.getStringExtra("name")?.let { Fs.sha(it) } ?: return finish()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(24), dp(14), dp(10))
             setBackgroundColor(Style.T.bg)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
-        root.addView(TextView(this).apply {
-            text = person; textSize = 22f; typeface = Style.title(); setTextColor(Style.T.text)
-            textDirection = View.TEXT_DIRECTION_RTL
-        })
-        root.addView(TextView(this).apply {
-            text = if (Filter.isFamily(this@TicketActivity, person)) "ברשימת משפחה וחברים" else "+ להוסיף למשפחה וחברים (לא יפתחו לו פניות)"
-            textSize = 13f; setTextColor(Style.T.accent); setPadding(0, dp(4), 0, 0)
-            setOnClickListener {
-                Filter.setFamily(this@TicketActivity, Filter.family(this@TicketActivity) + person)
-                text = "ברשימת משפחה וחברים"
-            }
-        })
-        val info = TextView(this).apply { text = "טוען את השיחה..."; textSize = 13f; setTextColor(Style.T.muted); setPadding(0, dp(4), 0, dp(8)) }
-        root.addView(info)
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroll = ScrollView(this).apply { addView(list) }
+        head = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(head)
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll = ScrollView(this).apply { addView(list) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
-        Style.paint(root, resources.displayMetrics.density)
+        head.addView(text(14f, color = Style.T.muted).apply { this.text = "טוען..." })
+        load()
+    }
 
+    private fun load() {
         Thread {
-            val msgs = Fs.ticketMessages(this, person)
+            val tk = Fs.ticket(this, id)
+            val m = Fs.ticketMessages(this, id)
             ui.post {
-                if (msgs == null) { info.text = "אין חיבור כרגע. נסה שוב בעוד רגע."; return@post }
-                info.text = "${msgs.size} הודעות"
-                val me = WaListener.clean(person)
-                var lastDay = ""
-                for (m in msgs) {
-                    val day = local(m.at, "dd/MM/yyyy")
-                    if (day != lastDay) {
-                        lastDay = day
-                        list.addView(TextView(this).apply {
-                            text = day; textSize = 12f; gravity = Gravity.CENTER; setTextColor(Style.T.muted)
-                            setPadding(0, dp(10), 0, dp(4))
-                        }, LinearLayout.LayoutParams(-1, -2))
-                    }
-                    val theirs = WaListener.clean(m.sender) == me || m.sender.isBlank()
-                    val bubble = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(10), dp(6), dp(10), dp(6))
-                        background = GradientDrawable().apply {
-                            cornerRadius = dp(10).toFloat()
-                            setColor(if (theirs) Style.T.surface else Style.T.mine)
-                        }
-                    }
-                    if (!theirs && m.sender != "עופר") bubble.addView(TextView(this).apply {
-                        text = m.sender; textSize = 11f; setTextColor(Style.T.ok)
-                    })
-                    bubble.addView(TextView(this).apply {
-                        text = m.text; textSize = 15f; setTextColor(Style.T.text); textDirection = View.TEXT_DIRECTION_RTL
-                    })
-                    bubble.addView(TextView(this).apply {
-                        text = local(m.at, "HH:mm") + (if (m.source.isNotEmpty()) " · ${m.source}" else "")
-                        textSize = 10f; setTextColor(Style.T.muted)
-                    })
-                    // in a right-to-left screen, START is the right side
-                    val lp = LinearLayout.LayoutParams(-2, -2).apply {
-                        bottomMargin = dp(4)
-                        gravity = if (theirs) Gravity.START else Gravity.END
-                        if (theirs) marginEnd = dp(40) else marginStart = dp(40)
-                    }
-                    list.addView(bubble, lp)
-                }
-                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                if (tk == null) { head.removeAllViews(); head.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור, או שהפנייה אוחדה עם אחרת." }); return@post }
+                t = tk; msgs = m ?: emptyList()
+                showHead(tk); showMsgs(m)
             }
         }.start()
     }
 
-    private fun local(iso: String, pattern: String): String = try {
-        val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US)
-        f.timeZone = java.util.TimeZone.getTimeZone("UTC")
-        java.text.SimpleDateFormat(pattern, java.util.Locale.US).format(f.parse(iso.take(19))!!)
-    } catch (e: Exception) { "" }
+    private fun chip(label: String, on: Boolean = false, color: Int = Style.T.text, click: (() -> Unit)? = null) = TextView(this).apply {
+        text = label; textSize = 13f; setTextColor(if (on) Style.T.onAccent else color)
+        setPadding(dp(10), dp(5), dp(10), dp(5))
+        background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); if (on) setColor(Style.T.accent) else { setColor(Style.T.soft) } }
+        if (click != null) setOnClickListener { click() }
+    }
+
+    private fun showHead(tk: Fs.Ticket) {
+        head.removeAllViews()
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(text(21f, true).apply { this.text = tk.name }, LinearLayout.LayoutParams(0, -2, 1f))
+        val keys = Fs.STATUSES.map { it.first }
+        top.addView(Spinner(this).apply {
+            adapter = ArrayAdapter(this@TicketActivity, android.R.layout.simple_spinner_dropdown_item, keys.map { Fs.ONE[it] })
+            setSelection(keys.indexOf(tk.status).coerceAtLeast(0))
+            var first = true
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, x: Long) {
+                    if (first) { first = false; return }
+                    if (keys[pos] == tk.status) return
+                    setStatus(keys[pos], "שינית ל\"${Fs.ONE[keys[pos]]}\"")
+                }
+                override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+            }
+        })
+        head.addView(top)
+
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(4)) }
+        chips.addView(chip((if (tk.div.isEmpty()) "בלי מחלקה" else tk.div + (if (tk.dep.isEmpty()) "" else " · ${tk.dep}")) + " ✎") {
+            Dialogs.classify(this, tk) { load() } })
+        chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
+        chips.addView(chip(if (tk.urgent) "דחוף" else "לא דחוף", on = false, color = if (tk.urgent) Style.T.danger else Style.T.muted) {
+            Thread { Fs.updateTicket(this, tk.id, mapOf("urgent" to !tk.urgent)); ui.post { load() } }.start() })
+        chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
+        chips.addView(text(12f, color = Style.T.muted).apply { this.text = tk.srcs.joinToString(" + ") { Export.srcName(it) } })
+        head.addView(android.widget.HorizontalScrollView(this).apply { addView(chips) })
+
+        if (tk.summary.isNotBlank()) head.addView(text(14f, color = Style.T.sub).apply { this.text = tk.summary; setPadding(0, dp(2), 0, dp(4)) })
+        if (tk.aliases.isNotEmpty()) head.addView(note("גם בשם: " + tk.aliases.joinToString(", ") + ". הכול בפנייה אחת."))
+        if (tk.note.isNotBlank()) head.addView(note(tk.note))
+        if (tk.calls > 0) head.addView(note("📞 ${tk.calls} שיחות שלא נענו נרשמו כאן"))
+        if (tk.solved && tk.status != "closed") {
+            val ask = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setStroke(dp(1), Style.T.accent) }
+            }
+            ask.addView(text(14f).apply { this.text = "נראה שטופל. לסגור?" }, LinearLayout.LayoutParams(0, -2, 1f))
+            ask.addView(Button(this).apply { this.text = "לסגור"; setOnClickListener { setStatus("closed", "נסגרה אחרי שהתושב כתב שטופל") } })
+            ask.addView(Button(this).apply { this.text = "לא"; setOnClickListener { Thread { Fs.updateTicket(this@TicketActivity, tk.id, mapOf("solved" to false)); ui.post { load() } }.start() } })
+            head.addView(ask, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(4) })
+        }
+
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(4)) }
+        fun row(vararg b: Pair<String, () -> Unit>) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            b.forEachIndexed { i, (l, f) ->
+                r.addView(Button(this).apply { this.text = l; setOnClickListener { f() } },
+                    LinearLayout.LayoutParams(0, -2, 1f).apply { if (i < b.size - 1) marginEnd = dp(6) })
+            }
+            grid.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        }
+        row("פתח צ'אט" to { openChat("") }, "פתח מייל" to { openMail() })
+        row("העבר למחלקה" to { Dialogs.transfer(this, tk) { load() } }, "טיוטת תשובה" to { withPhone { p -> Dialogs.draft(this, tk, p) { load() } } })
+        row("הערה" to { Dialogs.note(this, tk) { load() } }, "תזכורת" to { Dialogs.reminder(this, tk) { load() } }, "עוד" to { more(tk) })
+        head.addView(grid)
+        Style.paint(head, resources.displayMetrics.density)
+    }
+
+    private fun note(s: String) = text(13f).apply {
+        this.text = s; setPadding(dp(10), dp(6), dp(10), dp(6))
+        background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Style.T.soft) }
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) }
+    }
+
+    private fun more(tk: Fs.Ticket) {
+        val items = arrayOf("איחוד עם פנייה אחרת (אותו אדם)", "ייצוא השיחה לאקסל", "מספר טלפון", "הוספה למשפחה וחברים")
+        AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
+            when (i) {
+                0 -> Dialogs.merge(this, tk) { load() }
+                1 -> Export.person(this, tk, msgs)
+                2 -> Dialogs.phone(this, tk) { load() }
+                3 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
+            }
+        }.show()
+    }
+
+    private fun setStatus(s: String, why: String) {
+        val tk = t ?: return
+        Thread { val ok = Fs.updateTicket(this, tk.id, mapOf("status" to s, "note" to why)); ui.post { if (!ok) Toast.makeText(this, "לא נשמר", Toast.LENGTH_SHORT).show(); load() } }.start()
+    }
+
+    /** The resident's number: saved on the ticket, or found once in the phone's contacts (with permission). */
+    private fun withPhone(then: (String) -> Unit) {
+        val tk = t ?: return
+        if (tk.phone.isNotBlank()) { then(tk.phone); return }
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            pendingDo = then
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 9); return
+        }
+        val p = Wa.phoneOf(this, tk.name)
+        if (p.isNotBlank()) Thread { Fs.updateTicket(this, tk.id, mapOf("phone" to p)) }.start()
+        then(p)
+    }
+    private var pendingDo: ((String) -> Unit)? = null
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val f = pendingDo ?: return
+        pendingDo = null
+        val tk = t ?: return
+        val p = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) Wa.phoneOf(this, tk.name) else ""
+        if (p.isNotBlank()) Thread { Fs.updateTicket(this, tk.id, mapOf("phone" to p)) }.start()
+        f(p)
+    }
+
+    private fun openChat(textToType: String) {
+        val tk = t ?: return
+        withPhone { p -> Wa.open(this, p, textToType, business = tk.source.contains("עסקי") || tk.source.isEmpty() || !tk.source.contains("וואטסאפ")) }
+    }
+
+    private fun openMail() {
+        val tk = t ?: return
+        val mail = msgs.lastOrNull { it.source.contains("ג'ימייל") || it.source.contains("אאוטלוק") || it.text.startsWith("מייל:") }
+        if (mail == null) { Toast.makeText(this, "אין מייל בפנייה הזאת", Toast.LENGTH_SHORT).show(); return }
+        val subject = mail.text.removePrefix("מייל:").trim().lineSequence().firstOrNull().orEmpty().take(80)
+        Wa.openMail(this, mail.sender.ifBlank { tk.name }, subject, gmail = mail.source.contains("ג'ימייל"))
+    }
+
+    private fun showMsgs(m: List<Fs.Line>?) {
+        list.removeAllViews()
+        if (m == null) { list.addView(text(13f, color = Style.T.muted).apply { this.text = "אין חיבור כרגע. נסה שוב בעוד רגע." }); return }
+        var lastDay = ""
+        for (x in m) {
+            val day = Export.local(x.at, "dd/MM/yyyy")
+            if (day != lastDay) {
+                lastDay = day
+                list.addView(text(12f, color = Style.T.muted).apply { this.text = day; gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(4)) }, LinearLayout.LayoutParams(-1, -2))
+            }
+            if (x.source == "הערה" || x.source == "שיחה") {
+                list.addView(text(13f, color = Style.T.sub).apply {
+                    this.text = (if (x.source == "הערה") "📝 " else "") + x.text + " · " + Export.local(x.at, "HH:mm")
+                    gravity = Gravity.CENTER; setPadding(dp(10), dp(4), dp(10), dp(4))
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+                continue
+            }
+            val mine = Profile.isMe(this, x.sender)
+            val bubble = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (mine) Style.T.mine else Style.T.surface) }
+            }
+            bubble.addView(text(15f).apply { this.text = x.text })
+            bubble.addView(text(10f, color = Style.T.muted).apply { this.text = Export.local(x.at, "HH:mm") + (if (x.source.isNotEmpty()) " · ${x.source}" else "") })
+            list.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
+                bottomMargin = dp(4)
+                // in a right-to-left screen, START is the right side
+                gravity = if (mine) Gravity.END else Gravity.START
+                if (mine) marginStart = dp(40) else marginEnd = dp(40)
+            })
+        }
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
 }

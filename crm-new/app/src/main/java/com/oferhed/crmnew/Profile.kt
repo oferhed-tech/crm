@@ -1,0 +1,86 @@
+package com.oferhed.crmnew
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Everything one user sets for themselves (in the first-run wizard or in Settings).
+ * Nothing here is fixed in the code, so anyone can install the app and set their own.
+ */
+object Profile {
+    private fun p(c: Context) = c.getSharedPreferences("crmnew_profile", Context.MODE_PRIVATE)
+
+    /** How the user's own messages are labelled in a ticket. */
+    fun me(c: Context): String = p(c).getString("me", "") ?: ""
+    fun setMe(c: Context, v: String) = p(c).edit().putString("me", v.trim()).apply()
+    /** Names that mean "the user" in saved messages (older versions saved "עופר"). */
+    fun isMe(c: Context, sender: String): Boolean {
+        val s = WaListener.clean(sender)
+        return s == "אני" || s == "עופר" || (me(c).isNotEmpty() && s == me(c))
+    }
+    fun myLabel(c: Context): String = me(c).ifEmpty { "אני" }
+
+    /** A few words about the office, for the AI ("לשכת סגן ראש העיר", "מוקד שירות"...). */
+    fun org(c: Context): String = p(c).getString("org", "") ?: ""
+    fun setOrg(c: Context, v: String) = p(c).edit().putString("org", v.trim()).apply()
+
+    // ---------- the manager ----------
+
+    data class Manager(val name: String, val phone: String, val mail: String) {
+        val set get() = name.isNotBlank() || phone.isNotBlank() || mail.isNotBlank()
+    }
+
+    fun manager(c: Context) = Manager(p(c).getString("mName", "") ?: "", p(c).getString("mPhone", "") ?: "", p(c).getString("mMail", "") ?: "")
+    fun setManager(c: Context, m: Manager) = p(c).edit()
+        .putString("mName", m.name.trim()).putString("mPhone", m.phone.trim()).putString("mMail", m.mail.trim().lowercase()).apply()
+
+    private fun digits(s: String) = s.filter { it.isDigit() }.let { if (it.startsWith("972")) "0" + it.drop(3) else it }
+
+    /** Is this WhatsApp / mail / call from the manager? Matches the name as saved, the number or the address. */
+    fun isManager(c: Context, sender: String, extra: String = ""): Boolean {
+        val m = manager(c)
+        if (!m.set) return false
+        val s = WaListener.clean(sender)
+        if (m.name.isNotBlank() && s == WaListener.clean(m.name)) return true
+        val d = digits(s)
+        if (m.phone.isNotBlank() && d.length >= 9 && digits(m.phone).takeLast(9) == d.takeLast(9)) return true
+        if (m.mail.isNotBlank() && (s.lowercase().contains(m.mail) || extra.lowercase().contains(m.mail))) return true
+        return false
+    }
+
+    // ---------- mailboxes ----------
+
+    /** type: gmail | outlook. kind: עבודה | פרטי. mode: notif (read from the phone's notifications) | direct. */
+    data class Box(val name: String, val type: String, val address: String, val kind: String, val mode: String = "notif")
+
+    fun boxes(c: Context): List<Box> = try {
+        val a = JSONArray(p(c).getString("boxes", "[]"))
+        (0 until a.length()).map { a.getJSONObject(it) }.map {
+            Box(it.optString("name"), it.optString("type"), it.optString("address"), it.optString("kind"), it.optString("mode", "notif"))
+        }
+    } catch (e: Exception) { emptyList() }
+
+    fun setBoxes(c: Context, list: List<Box>) = p(c).edit().putString("boxes", JSONArray().apply {
+        list.forEach { put(JSONObject().put("name", it.name).put("type", it.type).put("address", it.address).put("kind", it.kind).put("mode", it.mode)) }
+    }.toString()).apply()
+
+    const val GMAIL = "com.google.android.gm"
+    const val OUTLOOK = "com.microsoft.office.outlook"
+
+    /** The mailbox a mail notification belongs to, or null when no listed box fits (then it is ignored). */
+    fun boxFor(c: Context, pkg: String, account: String): Box? {
+        val type = when (pkg) { GMAIL -> "gmail"; OUTLOOK -> "outlook"; else -> return null }
+        val mine = boxes(c).filter { it.type == type }
+        if (mine.isEmpty()) return null
+        val acc = account.lowercase()
+        return mine.firstOrNull { it.address.isNotBlank() && acc.contains(it.address.lowercase()) }
+            ?: mine.firstOrNull { it.address.isBlank() }
+            ?: if (acc.isBlank() && mine.size == 1) mine[0] else null
+    }
+
+    // ---------- first run ----------
+
+    fun wizardDone(c: Context) = p(c).getBoolean("wizard", false)
+    fun setWizardDone(c: Context) = p(c).edit().putBoolean("wizard", true).apply()
+}

@@ -1,0 +1,189 @@
+package com.oferhed.crmnew
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationManagerCompat
+
+/**
+ * The first-run wizard: a new user sets everything in order. On an upgrade it shows once,
+ * only to fill the new settings; nothing that was saved before is touched.
+ */
+class WizardActivity : Activity() {
+    private var step = 0
+    private lateinit var dots: LinearLayout
+    private lateinit var page: LinearLayout
+    private lateinit var back: Button
+    private lateinit var next: Button
+    private val save = ArrayList<() -> Unit>()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun text(size: Float, bold: Boolean = false, color: Int = Style.T.text) = TextView(this).apply {
+        textSize = size; setTextColor(color); if (bold) typeface = Style.title(); textDirection = View.TEXT_DIRECTION_RTL
+    }
+    private fun edit(hint: String, v: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).apply {
+        this.hint = hint; setText(v); inputType = type; textDirection = View.TEXT_DIRECTION_RTL
+    }
+    private fun btn(l: String, f: () -> Unit) = Button(this).apply { text = l; isAllCaps = false; setOnClickListener { f() } }
+
+    private val STEPS = 7
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        Style.apply(this, false)
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(30), dp(20), dp(14))
+            setBackgroundColor(Style.T.bg); layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+        dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(dots, LinearLayout.LayoutParams(-1, dp(6)))
+        page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14), 0, 0) }
+        root.addView(ScrollView(this).apply { addView(page) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        back = btn("סגירה") { if (step == 0) finishWizard() else { commit(); step--; draw() } }
+        next = btn("הבא") { commit(); if (step == STEPS - 1) finishWizard() else { step++; draw() } }
+        nav.addView(back, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        nav.addView(next, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(nav)
+        setContentView(root)
+        draw()
+    }
+
+    override fun onResume() { super.onResume(); if (step == 3) draw() }
+
+    private fun commit() { save.forEach { it() }; save.clear() }
+
+    private fun finishWizard() { commit(); Profile.setWizardDone(this); finish() }
+
+    private fun draw() {
+        save.clear()
+        dots.removeAllViews()
+        for (i in 0 until STEPS) dots.addView(View(this).apply {
+            background = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setColor(if (i <= step) Style.T.accent else Style.T.border) }
+        }, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = dp(4) })
+        page.removeAllViews()
+        back.text = if (step == 0) "סגירה" else "חזרה"
+        next.text = if (step == STEPS - 1) "סיום" else "הבא"
+        fun title(h: String, p: String) {
+            page.addView(text(24f, true).apply { text = h })
+            page.addView(text(15f, color = Style.T.muted).apply { text = p; setPadding(0, dp(6), 0, dp(10)) })
+        }
+        when (step) {
+            0 -> {
+                title("ברוך הבא להמוקד שלי", "כמה צעדים קצרים והכול מוכן. אפשר לשנות כל דבר אחר כך בהגדרות, ושום דבר שכבר שמור לא נמחק.")
+                val me = edit("איך לקרוא לך", Profile.me(this))
+                val org = edit("איפה אתה עובד, במילים קצרות", Profile.org(this))
+                page.addView(me); page.addView(org)
+                save.add { Profile.setMe(this, me.text.toString()); Profile.setOrg(this, org.text.toString()) }
+            }
+            1 -> {
+                title("מי המנהל", "הודעות ממנו בוואטסאפ או במייל נכנסות ל\"משימות מנהל\". אפשר לדלג ולהוסיף אחר כך.")
+                val m = Profile.manager(this)
+                val n = edit("השם שלו כמו שהוא שמור בטלפון", m.name)
+                val p = edit("טלפון", m.phone, InputType.TYPE_CLASS_PHONE)
+                val e = edit("מייל", m.mail, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+                page.addView(n); page.addView(p); page.addView(e)
+                save.add { Profile.setManager(this, Profile.Manager(n.text.toString(), p.text.toString(), e.text.toString())) }
+            }
+            2 -> {
+                title("תיבות מייל", "כל תיבה שתוסיף כאן תיקרא מההתראות של אפליקציית המייל בטלפון. בלי תיבה, מיילים לא נקלטים.")
+                for (b in Profile.boxes(this)) page.addView(text(14f).apply { text = "✓ " + (b.name.ifBlank { b.address }) + " · " + (if (b.type == "gmail") "ג'ימייל" else "אאוטלוק") + " · " + b.kind })
+                var type = "gmail"; var kind = "עבודה"
+                page.addView(spin(listOf("ג'ימייל", "אאוטלוק")) { type = if (it == 0) "gmail" else "outlook" })
+                page.addView(spin(listOf("עבודה", "פרטי")) { kind = if (it == 0) "עבודה" else "פרטי" })
+                val name = edit("שם לתיבה", ""); val addr = edit("כתובת המייל", "", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+                page.addView(name); page.addView(addr)
+                page.addView(btn("+ הוספת התיבה") {
+                    Profile.setBoxes(this, Profile.boxes(this) + Profile.Box(name.text.toString().trim(), type, addr.text.toString().trim(), kind)); draw()
+                })
+            }
+            3 -> {
+                title("הרשאות בטלפון", "כל אחת בלחיצה אחת. אפשר לחזור לכאן מההגדרות.")
+                val notif = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+                perm("גישה להתראות", "כדי לקלוט הודעות וואטסאפ, מיילים ושיחות שלא נענו", notif) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                perm("קריאת מסך (נגישות)", "כדי לראות את כל השיחה ואת התשובות שלך", ScreenReader.on(this)) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                perm("אנשי קשר", "כדי לפתוח את הצ'אט הנכון ולהוסיף משפחה מאנשי הקשר",
+                    checkSelfPermission(Manifest.permission.READ_CONTACTS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 31) }
+                if (Build.VERSION.SDK_INT >= 33) perm("התראות של האפליקציה", "למשימות דחופות ולתזכורות",
+                    checkSelfPermission("android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 32) }
+                perm("תמלול הודעות קוליות (רשות)", "בוחרים פעם אחת את תיקיית ההודעות הקוליות של וואטסאפ עסקי", VoiceNotes.isOn(this)) {
+                    try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, VoiceNotes.initialUri(true)), 33) }
+                    catch (e: Exception) { Toast.makeText(this, "בחירת התיקייה לא נפתחה", Toast.LENGTH_SHORT).show() } }
+            }
+            4 -> {
+                title("בינה מלאכותית", "מפתח Gemini חינמי מ-Google AI Studio, ומפתח Claude אם יש לך. המפתחות נשמרים רק בטלפון.")
+                val g = edit(if (Ai.geminiKey(this).isBlank()) "מפתח Gemini" else "יש מפתח Gemini שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                val c = edit(if (Ai.claudeKey(this).isBlank()) "מפתח Claude (לא חובה)" else "יש מפתח Claude שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                page.addView(g); page.addView(c)
+                page.addView(text(12f, color = Style.T.muted).apply { text = "את החלוקה בין Gemini ל-Claude בוחרים בהגדרות." })
+                save.add { if (g.text.isNotBlank()) Ai.setGeminiKey(this, g.text.toString()); if (c.text.isNotBlank()) Ai.setClaudeKey(this, c.text.toString()) }
+            }
+            5 -> {
+                title("חלון לגיליון גוגל (רשות)", "הפניות נכתבות גם לגיליון בדרייב שלך, וכל מי שיש לו גישה אליו יכול לקרוא ולבקש שינויים. אפשר לדלג ולהגדיר אחר כך.")
+                val u = edit("כתובת ה-Web app של הגיליון", SheetSync.url(this), InputType.TYPE_TEXT_VARIATION_URI)
+                val k = edit("קוד החיבור", SheetSync.code(this))
+                page.addView(u); page.addView(k)
+                save.add { if (u.text.isNotBlank()) SheetSync.set(this, u.text.toString(), k.text.toString()) }
+            }
+            6 -> {
+                title("סגנון", "איך האפליקציה תיראה. אפשר להחליף בהגדרות.")
+                for ((key, pal) in Style.ALL) page.addView(btn((if (Style.key(this) == key) "✓ " else "") + pal.name) {
+                    Style.set(this, key); Toast.makeText(this, "הסגנון יתחלף כשתחזור לאפליקציה", Toast.LENGTH_SHORT).show(); draw()
+                })
+            }
+        }
+        Style.paint(page, resources.displayMetrics.density)
+    }
+
+    private fun spin(items: List<String>, on: (Int) -> Unit) = Spinner(this).apply {
+        adapter = ArrayAdapter(this@WizardActivity, android.R.layout.simple_spinner_dropdown_item, items)
+        onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) = on(pos)
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+    }
+
+    private fun perm(name: String, why: String, ok: Boolean, open: () -> Unit) {
+        val r = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setStroke(dp(1), Style.T.border) }
+        }
+        val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        c.addView(text(15f, true).apply { text = name })
+        c.addView(text(13f, color = Style.T.muted).apply { text = why })
+        r.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
+        r.addView(if (ok) text(14f, true, Style.T.ok).apply { text = "✓ פעיל" } else btn("פתיחה") { open() })
+        page.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults); draw()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 33 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            Toast.makeText(this, if (VoiceNotes.add(this, uri)) "תמלול הודעות קוליות פעיל" else "זו לא תיקיית ההודעות הקוליות של וואטסאפ", Toast.LENGTH_LONG).show()
+            draw()
+        }
+    }
+}

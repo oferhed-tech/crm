@@ -22,7 +22,7 @@ import java.util.Locale
 import java.util.zip.ZipInputStream
 
 /**
- * Stage 3: in WhatsApp, "ייצוא צ'אט" (or sharing selected messages) and picking "CRM חדש"
+ * Stage 3: in WhatsApp, "ייצוא צ'אט" (or sharing selected messages) and picking "המוקד שלי"
  * adds that chat to the person's ticket, or opens one. Nothing is sent anywhere else.
  */
 class ShareActivity : Activity() {
@@ -46,7 +46,7 @@ class ShareActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             minimumWidth = dp(300)
         }
-        root.addView(text(20f, true).apply { this.text = "שיתוף ל-CRM" })
+        root.addView(text(20f, true).apply { this.text = "שיתוף להמוקד שלי" })
         val info = text(14f, color = Style.T.muted).apply { this.text = "קורא את הצ'אט..."; setPadding(0, dp(6), 0, dp(6)) }
         root.addView(info)
         setContentView(root)
@@ -57,14 +57,16 @@ class ShareActivity : Activity() {
             val msgs = parse(body)
             val guess = WaListener.clean(nameFrom(title) ?: mainSender(msgs) ?: "")
             val names = Fs.ticketNames(this)
-            ui.post { showForm(root, info, guess, msgs, names) }
+            ui.post { showForm(root, info, guess, msgs, names, body) }
         }.start()
     }
 
-    private fun showForm(root: LinearLayout, info: TextView, guess: String, msgs: List<Fs.Shared>, names: List<String>) {
+    private fun showForm(root: LinearLayout, info: TextView, guess: String, msgs: List<Fs.Shared>, names: List<String>, body: String) {
         if (msgs.isEmpty()) {
-            info.text = "לא מצאתי הודעות בשיתוף הזה. בוואטסאפ: ⋮ > עוד > ייצוא צ'אט > בלי מדיה > CRM חדש."
+            info.text = "לא מצאתי הודעות של צ'אט בשיתוף הזה. אפשר לשמור את הטקסט כמשימת מנהל, או בוואטסאפ: ⋮ > עוד > ייצוא צ'אט > בלי מדיה > המוקד שלי."
+            if (body.isNotBlank()) root.addView(taskButton(body.trim().take(1500)))
             root.addView(Button(this).apply { text = "סגירה"; isAllCaps = false; setOnClickListener { finish() } })
+            Style.paint(root, resources.displayMetrics.density)
             return
         }
         info.text = "נמצאו ${msgs.size} הודעות. לאיזו פנייה לצרף?"
@@ -88,7 +90,10 @@ class ShareActivity : Activity() {
         val result = text(14f).apply { setPadding(0, dp(6), 0, dp(6)) }
         val save = Button(this).apply { text = "צירוף לפנייה"; isAllCaps = false }
         val close = Button(this).apply { text = "ביטול"; isAllCaps = false; setOnClickListener { finish() } }
-        root.addView(save); root.addView(close); root.addView(result)
+        root.addView(save)
+        root.addView(taskButton(msgs.takeLast(5).joinToString("\n") { it.text }.take(1500)))
+        root.addView(close); root.addView(result)
+        Style.paint(root, resources.displayMetrics.density)
         save.setOnClickListener {
             val person = WaListener.clean(name.text.toString())
             if (person.isEmpty()) { name.error = "צריך שם"; return@setOnClickListener }
@@ -107,6 +112,22 @@ class ShareActivity : Activity() {
                         save.visibility = View.GONE
                         close.text = "סגירה"
                     }
+                }
+            }.start()
+        }
+    }
+
+    /** The shared words become a manager task instead of a ticket. */
+    private fun taskButton(words: String) = Button(this).apply {
+        text = "שמירה כמשימת מנהל"; isAllCaps = false
+        setOnClickListener {
+            isEnabled = false
+            Thread {
+                val t = Tasks.make(this@ShareActivity, words, "wa", Profile.manager(this@ShareActivity).name)
+                val ok = Fs.saveTask(this@ShareActivity, t)
+                ui.post {
+                    android.widget.Toast.makeText(this@ShareActivity, if (ok) "נשמרה משימה (${Tasks.label(t.prio)})" else "השמירה לא הצליחה", android.widget.Toast.LENGTH_SHORT).show()
+                    if (ok) finish() else isEnabled = true
                 }
             }.start()
         }

@@ -12,7 +12,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Stage 1: talks to the new Firebase project (crm-ofer-new) over plain REST.
+ * Talks to the new Firebase project (crm-ofer-new) over plain REST.
  * Security is not the API key (it is public by design) but the Firestore rules,
  * which allow only this phone's anonymous user.
  */
@@ -89,6 +89,28 @@ object Fs {
 
     fun str(v: String) = JSONObject().put("stringValue", v)
 
+
+    // ---------- intake ----------
+
+    /** Which app a message came from: a short kind for the ticket, a label for the message. */
+    fun kindOf(pkg: String) = when (pkg) {
+        Profile.GMAIL, Profile.OUTLOOK -> "mail"
+        "call" -> "call"
+        "manual", "voice" -> "note"
+        else -> "wa"
+    }
+
+    fun labelOf(pkg: String) = when (pkg) {
+        "com.whatsapp.w4b" -> "וואטסאפ עסקי"
+        "com.whatsapp" -> "וואטסאפ"
+        Profile.GMAIL -> "ג'ימייל"
+        Profile.OUTLOOK -> "אאוטלוק"
+        "call" -> "שיחה"
+        "manual" -> "ידני"
+        "voice" -> "פקודה קולית"
+        else -> pkg
+    }
+
     /** Queue a message (kept on the phone until Firebase accepts it), then try to send all. */
     fun add(c: Context, sender: String, text: String, pkg: String, at: Long) {
         val item = JSONObject().put("sender", sender).put("text", text).put("pkg", pkg).put("at", at)
@@ -96,7 +118,6 @@ object Fs {
         synchronized(this) {
             val arr = JSONArray(prefs(c).getString("queue", "[]"))
             arr.put(item)
-            // keep the queue bounded
             val keep = JSONArray()
             val start = if (arr.length() > 300) arr.length() - 300 else 0
             for (i in start until arr.length()) keep.put(arr.get(i))
@@ -118,55 +139,112 @@ object Fs {
             var sent = 0
             for (i in 0 until arr.length()) {
                 val m = arr.getJSONObject(i)
-                val code = commit(tok, m)
+                val code = commit(c, tok, m)
                 when {
                     code in 200..299 -> sent++
-                    code == 409 -> {} // already saved earlier
+                    code == 409 -> {}
                     else -> left.put(m)
                 }
             }
             prefs(c).edit().putString("queue", left.toString()).apply()
+            if (sent > 0) dropIndex()
             lastStatus = if (left.length() == 0) "נשלח ל-Firebase ($sent)" else "ממתינות ${left.length()} (לא התקבל עדיין)"
         } catch (e: Exception) {
             lastStatus = "אין חיבור כרגע, ההודעות שמורות בטלפון"
         }
     }
 
-    private fun commit(tok: String, m: JSONObject): Int {
+    // ---------- statuses ----------
+
+    val STATUSES = listOf("new" to "חדשות", "work" to "בטיפול", "dept" to "אצל מחלקה", "res" to "מחכה לתושב", "closed" to "סגורות")
+    val ONE = mapOf("new" to "חדשה", "work" to "בטיפול", "dept" to "אצל מחלקה", "res" to "מחכה לתושב", "closed" to "סגורה")
+
+    /** Older versions saved "חדשה". */
+    fun normStatus(s: String) = when (s) { "", "חדשה" -> "new"; else -> if (STATUSES.any { it.first == s }) s else "new" }
+
+    private fun hhmm(ms: Long) = SimpleDateFormat("HH:mm", Locale.US).format(Date(ms))
+
+    /** The ticket's current status, or null when there is no such ticket. */
+    private fun statusOf(tok: String, id: String): String? {
+        val r = http("GET", "$BASE/tickets/$id?mask.fieldPaths=status", null, tok)
+        if (r.code == 404) return null
+        if (r.code !in 200..299) throw RuntimeException("read ${r.code}")
+        return normStatus(JSONObject(r.body).optJSONObject("fields")?.optJSONObject("status")?.optString("stringValue") ?: "")
+    }
+
+    private fun commit(c: Context, tok: String, m: JSONObject): Int {
         val sender = m.getString("sender")
         val text = m.getString("text")
         val at = m.getLong("at")
         val pkg = m.getString("pkg")
-        val source = if (pkg == "com.whatsapp.w4b") "וואטסאפ עסקי" else "וואטסאפ"
-        val ticketId = sha(sender)
+        val source = labelOf(pkg)
+        val ticketId = idFor(c, sender)
+        val old = statusOf(tok, ticketId)
+        // a new message: a closed ticket opens again; a ticket waiting on the resident goes back to work
+        val (status, note) = when (old) {
+            null -> "new" to ""
+            "closed" -> "new" to "נפתחה שוב כי הגיעה הודעה חדשה ב-${hhmm(at)}"
+            "res" -> "work" to "חזרה ל\"בטיפול\" כי התושב ענה ב-${hhmm(at)}"
+            else -> old to ""
+        }
         val msgFields = JSONObject()
             .put("sender", str(sender)).put("text", str(text)).put("source", str(source))
             .put("ticket", str(ticketId))
             .put("receivedAt", JSONObject().put("timestampValue", ts(at)))
         val ticketFields = JSONObject()
-            .put("name", str(sender)).put("lastText", str(text)).put("source", str(source))
-            .put("status", str("חדשה"))
+            .put("lastText", str(text.take(2000))).put("source", str(source)).put("status", str(status))
             .put("updatedAt", JSONObject().put("timestampValue", ts(at)))
+        val mask = JSONArray().put("lastText").put("source").put("status").put("updatedAt")
+        if (old == null) { ticketFields.put("name", str(sender)); mask.put("name") }
+        if (note.isNotEmpty()) { ticketFields.put("note", str(note)); mask.put("note") }
         val writes = JSONArray()
             .put(JSONObject()
                 .put("update", JSONObject().put("name", "$DB/messages/${m.getString("id")}").put("fields", msgFields))
                 .put("currentDocument", JSONObject().put("exists", false)))
             .put(JSONObject()
                 .put("update", JSONObject().put("name", "$DB/tickets/$ticketId").put("fields", ticketFields))
-                .put("updateMask", JSONObject().put("fieldPaths",
-                    JSONArray().put("name").put("lastText").put("source").put("status").put("updatedAt")))
-                .put("updateTransforms", JSONArray().put(JSONObject()
-                    .put("fieldPath", "count").put("increment", JSONObject().put("integerValue", "1")))))
+                .put("updateMask", JSONObject().put("fieldPaths", mask))
+                .put("updateTransforms", JSONArray()
+                    .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", "1")))
+                    .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
+                        JSONObject().put("values", JSONArray().put(str(kindOf(pkg))))))))
         val r = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
         if (r.code == 403) lastStatus = "Firebase עדיין סגור לטלפון הזה"
-        // 409 / FAILED_PRECONDITION: the same message was already saved, drop it
         if (r.code == 409 || (r.code == 400 && r.body.contains("FAILED_PRECONDITION"))) return 409
         return r.code
     }
 
-    data class Ticket(val name: String, val lastText: String, val source: String, val count: Long, val updated: String)
+    // ---------- tickets ----------
 
-    /** Latest tickets, newest first. Null when Firebase can't be read. */
+    data class Ticket(
+        val id: String, val name: String, val lastText: String, val source: String, val count: Long, val updated: String,
+        val status: String, val div: String, val dep: String, val summary: String, val urgent: Boolean,
+        val phone: String, val aliases: List<String>, val note: String, val sumCount: Long, val srcs: List<String>,
+        val manual: Boolean, val calls: Long, val solved: Boolean = false
+    ) {
+        /** Hours since anything moved on this ticket. */
+        fun hours(): Long = try {
+            val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US); f.timeZone = TimeZone.getTimeZone("UTC")
+            (System.currentTimeMillis() - f.parse(updated.take(19))!!.time) / 3_600_000L
+        } catch (e: Exception) { 0 }
+        val stale get() = status != "closed" && hours() >= 24 * 7
+    }
+
+    private fun parseTicket(d: JSONObject): Ticket {
+        val f = d.optJSONObject("fields") ?: JSONObject()
+        fun s(k: String) = f.optJSONObject(k)?.optString("stringValue") ?: ""
+        fun n(k: String) = f.optJSONObject(k)?.optString("integerValue")?.toLongOrNull() ?: 0
+        fun b(k: String) = f.optJSONObject(k)?.optBoolean("booleanValue") ?: false
+        fun arr(k: String): List<String> {
+            val a = f.optJSONObject(k)?.optJSONObject("arrayValue")?.optJSONArray("values") ?: return emptyList()
+            return (0 until a.length()).mapNotNull { a.getJSONObject(it).optString("stringValue").takeIf { v -> v.isNotEmpty() } }
+        }
+        return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText"), s("source"), n("count"),
+            f.optJSONObject("updatedAt")?.optString("timestampValue") ?: "", normStatus(s("status")), s("div"), s("dep"),
+            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"))
+    }
+
+    /** Tickets, the latest first. Null when Firebase can't be read. */
     fun tickets(c: Context): List<Ticket>? {
         return try {
             val tok = token(c) ?: return null
@@ -174,7 +252,7 @@ object Fs {
                 .put("from", JSONArray().put(JSONObject().put("collectionId", "tickets")))
                 .put("orderBy", JSONArray().put(JSONObject()
                     .put("field", JSONObject().put("fieldPath", "updatedAt")).put("direction", "DESCENDING")))
-                .put("limit", 50))
+                .put("limit", 400))
             val r = http("POST", "$BASE:runQuery", q.toString(), tok)
             if (r.code == 403) { lastStatus = "Firebase עדיין סגור לטלפון הזה"; return null }
             if (r.code !in 200..299) return null
@@ -182,14 +260,90 @@ object Fs {
             val arr = JSONArray(r.body)
             for (i in 0 until arr.length()) {
                 val d = arr.getJSONObject(i).optJSONObject("document") ?: continue
-                val f = d.getJSONObject("fields")
-                fun s(k: String) = f.optJSONObject(k)?.optString("stringValue") ?: ""
-                val cnt = f.optJSONObject("count")?.optString("integerValue")?.toLongOrNull() ?: 0
-                val up = f.optJSONObject("updatedAt")?.optString("timestampValue") ?: ""
-                out.add(Ticket(s("name"), s("lastText"), s("source"), cnt, up))
+                out.add(parseTicket(d))
             }
             out
         } catch (e: Exception) { null }
+    }
+
+    fun ticket(c: Context, id: String): Ticket? = try {
+        val tok = token(c)
+        val r = if (tok == null) null else http("GET", "$BASE/tickets/$id", null, tok)
+        if (r != null && r.code in 200..299) parseTicket(JSONObject(r.body)) else null
+    } catch (e: Exception) { null }
+
+    /** Changes some fields of a ticket. Values: String, Boolean, Long/Int. Setting "status" also counts as movement. */
+    fun updateTicket(c: Context, id: String, values: Map<String, Any>): Boolean = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val fields = JSONObject(); val mask = JSONArray()
+        for ((k, v) in values) {
+            fields.put(k, when (v) {
+                is Boolean -> JSONObject().put("booleanValue", v)
+                is Int, is Long -> JSONObject().put("integerValue", v.toString())
+                else -> str(v.toString())
+            }); mask.put(k)
+        }
+        if (values.containsKey("status")) {
+            fields.put("updatedAt", JSONObject().put("timestampValue", ts(System.currentTimeMillis()))); mask.put("updatedAt")
+        }
+        val w = JSONObject()
+            .put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", fields))
+            .put("updateMask", JSONObject().put("fieldPaths", mask))
+            .put("currentDocument", JSONObject().put("exists", true))
+        val ok = http("POST", "$BASE:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
+        if (ok) dropIndex()
+        ok
+    } catch (e: Exception) { false }
+
+    // ---------- who a name belongs to ----------
+
+    data class Idx(val id: String, val name: String, val status: String, val phone: String)
+
+    @Volatile private var index: Pair<Long, Map<String, Idx>>? = null
+    fun dropIndex() { index = null }
+
+    /** Every name and alias of every ticket (cached for two minutes). Empty when Firebase can't be read. */
+    fun index(c: Context): Map<String, Idx> {
+        index?.let { if (System.currentTimeMillis() - it.first < 120_000) return it.second }
+        return try {
+            val tok = token(c) ?: return emptyMap()
+            val sel = JSONArray()
+            for (k in listOf("name", "aliases", "status", "phone")) sel.put(JSONObject().put("fieldPath", k))
+            val q = JSONObject().put("structuredQuery", JSONObject()
+                .put("from", JSONArray().put(JSONObject().put("collectionId", "tickets")))
+                .put("select", JSONObject().put("fields", sel)).put("limit", 2000))
+            val r = http("POST", "$BASE:runQuery", q.toString(), tok)
+            if (r.code !in 200..299) return emptyMap()
+            val out = HashMap<String, Idx>()
+            val arr = JSONArray(r.body)
+            for (i in 0 until arr.length()) {
+                val d = arr.getJSONObject(i).optJSONObject("document") ?: continue
+                val t = parseTicket(d)
+                val x = Idx(t.id, t.name, t.status, t.phone)
+                if (t.name.isNotBlank()) out[WaListener.clean(t.name)] = x
+                for (a in t.aliases) out[WaListener.clean(a)] = x
+            }
+            index = System.currentTimeMillis() to out
+            out
+        } catch (e: Exception) { emptyMap() }
+    }
+
+    /** The ticket a sender's messages go to: a ticket named so, or merged under another name; else a new one. */
+    fun idFor(c: Context, sender: String): String = index(c)[WaListener.clean(sender)]?.id ?: sha(sender)
+
+    fun allTicketNames(c: Context): Set<String> = index(c).keys
+
+    fun hasTicket(c: Context, sender: String) = index(c).containsKey(WaListener.clean(sender))
+
+    private fun digits(s: String) = s.filter { it.isDigit() }.let { if (it.startsWith("972")) "0" + it.drop(3) else it }
+
+    /** An open ticket (not closed) of this caller, by name, alias or saved phone number. */
+    fun openTicketOf(c: Context, caller: String): Idx? {
+        val all = index(c)
+        all[WaListener.clean(caller)]?.let { return if (it.status != "closed") it else null }
+        val d = digits(caller)
+        if (d.length < 9) return null
+        return all.values.firstOrNull { it.status != "closed" && digits(it.phone).length >= 9 && digits(it.phone).takeLast(9) == d.takeLast(9) }
     }
 
     // ---------- Stage 2: departments ----------
@@ -331,7 +485,7 @@ object Fs {
         lastShareError = ""
         return try {
             var tok = token(c) ?: run { lastShareError = lastStatus; return -1 }
-            val ticketId = sha(person)
+            val ticketId = idFor(c, person)
             var added = 0
             // one write per document: drop repeats of the same message
             val seen = HashSet<String>()
@@ -398,45 +552,22 @@ object Fs {
         return "קוד ${r.code}: ${m.take(160)}"
     }
 
-    // ---------- Stage 4: what is read from the screen ----------
 
-    @Volatile private var namesCache: Pair<Long, Set<String>>? = null
-
-    /** Names of all tickets (cached for two minutes). Empty when Firebase can't be read. */
-    fun allTicketNames(c: Context): Set<String> {
-        namesCache?.let { if (System.currentTimeMillis() - it.first < 120_000) return it.second }
-        return try {
-            val tok = token(c) ?: return emptySet()
-            val q = JSONObject().put("structuredQuery", JSONObject()
-                .put("from", JSONArray().put(JSONObject().put("collectionId", "tickets")))
-                .put("select", JSONObject().put("fields", JSONArray().put(JSONObject().put("fieldPath", "name"))))
-                .put("limit", 1000))
-            val r = http("POST", "$BASE:runQuery", q.toString(), tok)
-            if (r.code !in 200..299) return emptySet()
-            val out = HashSet<String>()
-            val arr = JSONArray(r.body)
-            for (i in 0 until arr.length()) {
-                arr.getJSONObject(i).optJSONObject("document")?.optJSONObject("fields")
-                    ?.optJSONObject("name")?.optString("stringValue")?.let { if (it.isNotBlank()) out.add(it) }
-            }
-            namesCache = System.currentTimeMillis() to out
-            out
-        } catch (e: Exception) { emptySet() }
-    }
+    // ---------- what is read from the screen, notes, calls ----------
 
     fun flat(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
     /** The texts already saved in a ticket, flattened, to skip what the notification already caught. */
-    fun ticketTexts(c: Context, person: String): Set<String>? {
+    fun ticketTexts(c: Context, ticketId: String): Set<String>? {
         return try {
             val tok = token(c) ?: return null
             val q = JSONObject().put("structuredQuery", JSONObject()
                 .put("from", JSONArray().put(JSONObject().put("collectionId", "messages")))
                 .put("where", JSONObject().put("fieldFilter", JSONObject()
                     .put("field", JSONObject().put("fieldPath", "ticket")).put("op", "EQUAL")
-                    .put("value", str(sha(person)))))
+                    .put("value", str(ticketId))))
                 .put("select", JSONObject().put("fields", JSONArray().put(JSONObject().put("fieldPath", "text"))))
-                .put("limit", 2000))
+                .put("limit", 3000))
             val r = http("POST", "$BASE:runQuery", q.toString(), tok)
             if (r.code !in 200..299) return null
             val out = HashSet<String>()
@@ -449,46 +580,102 @@ object Fs {
         } catch (e: Exception) { null }
     }
 
-    /** Saves messages read from the screen into an existing ticket. Returns how many were saved, -1 on failure. */
-    fun saveRead(c: Context, person: String, msgs: List<Shared>, source: String): Int {
+    /**
+     * Saves messages into an existing ticket. When one of them is the user's own reply and the ticket
+     * is new (or waiting on the resident), the ticket moves to "בטיפול" by itself.
+     * Returns how many were saved, -1 on failure.
+     */
+    fun saveTo(c: Context, ticketId: String, msgs: List<Shared>, source: String, kind: String = "wa", touchLast: Boolean = true): Int {
         if (msgs.isEmpty()) return 0
         return try {
             val tok = token(c) ?: return -1
-            val ticketId = sha(person)
+            val list = msgs.takeLast(200)
             val writes = JSONArray()
-            for (m in msgs.takeLast(200)) {
-                val id = sha("screen|$person|${m.sender}|${m.text}|${m.at}")
+            for (m in list) {
+                val id = sha("screen|$ticketId|${m.sender}|${m.text}|${m.at}")
                 val f = JSONObject()
                     .put("sender", str(m.sender)).put("text", str(m.text.take(6000))).put("source", str(source))
                     .put("ticket", str(ticketId))
                     .put("receivedAt", JSONObject().put("timestampValue", ts(m.at)))
                 writes.put(JSONObject().put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f)))
             }
-            val last = msgs.maxByOrNull { it.at }!!
+            val last = list.maxByOrNull { it.at }!!
+            val tf = JSONObject(); val mask = JSONArray()
+            if (touchLast) {
+                tf.put("lastText", str(last.text.take(2000))).put("updatedAt", JSONObject().put("timestampValue", ts(last.at)))
+                mask.put("lastText").put("updatedAt")
+            }
+            val reply = list.filter { Profile.isMe(c, it.sender) }.maxByOrNull { it.at }
+            if (reply != null) {
+                val old = statusOf(tok, ticketId)
+                if (old == "new" || old == "res") {
+                    tf.put("status", str("work")).put("note", str("עברה לבד ל\"בטיפול\" כי ענית ב-${hhmm(reply.at)}"))
+                    mask.put("status").put("note")
+                    if (!touchLast) { tf.put("updatedAt", JSONObject().put("timestampValue", ts(reply.at))); mask.put("updatedAt") }
+                }
+            }
             writes.put(JSONObject()
-                .put("update", JSONObject().put("name", "$DB/tickets/$ticketId").put("fields", JSONObject()
-                    .put("lastText", str(last.text.take(2000)))
-                    .put("updatedAt", JSONObject().put("timestampValue", ts(last.at)))))
-                .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("lastText").put("updatedAt")))
+                .put("update", JSONObject().put("name", "$DB/tickets/$ticketId").put("fields", tf))
+                .put("updateMask", JSONObject().put("fieldPaths", mask))
                 .put("currentDocument", JSONObject().put("exists", true))
-                .put("updateTransforms", JSONArray().put(JSONObject()
-                    .put("fieldPath", "count").put("increment", JSONObject().put("integerValue", msgs.takeLast(200).size.toString())))))
+                .put("updateTransforms", JSONArray()
+                    .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", list.size.toString())))
+                    .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
+                        JSONObject().put("values", JSONArray().put(str(kind)))))))
             val r = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
-            if (r.code in 200..299) msgs.takeLast(200).size else -1
+            if (r.code in 200..299) { dropIndex(); list.size } else -1
         } catch (e: Exception) { -1 }
+    }
+
+    /** A note of the user's own on a ticket (typed, or said by voice). */
+    fun addNote(c: Context, ticketId: String, text: String): Boolean =
+        saveTo(c, ticketId, listOf(Shared("הערה", text, System.currentTimeMillis())), "הערה", "note", touchLast = false) > 0
+
+    /**
+     * A missed call: only a note on an open ticket of the same caller. A caller without an
+     * open ticket opens nothing. Returns true when it was noted.
+     */
+    fun missedCall(c: Context, caller: String, at: Long): Boolean {
+        val t = openTicketOf(c, caller) ?: return false
+        return try {
+            val tok = token(c) ?: return false
+            val id = sha("call|${t.id}|$at")
+            val f = JSONObject()
+                .put("sender", str(caller)).put("text", str("📞 שיחה שלא נענתה")).put("source", str("שיחה"))
+                .put("ticket", str(t.id)).put("receivedAt", JSONObject().put("timestampValue", ts(at)))
+            val writes = JSONArray()
+                .put(JSONObject().put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f))
+                    .put("currentDocument", JSONObject().put("exists", false)))
+                .put(JSONObject()
+                    .put("update", JSONObject().put("name", "$DB/tickets/${t.id}").put("fields", JSONObject()
+                        .put("updatedAt", JSONObject().put("timestampValue", ts(at)))))
+                    .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("updatedAt")))
+                    .put("currentDocument", JSONObject().put("exists", true))
+                    .put("updateTransforms", JSONArray()
+                        .put(JSONObject().put("fieldPath", "calls").put("increment", JSONObject().put("integerValue", "1")))
+                        .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
+                            JSONObject().put("values", JSONArray().put(str("call")))))))
+            http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
+        } catch (e: Exception) { false }
+    }
+
+    /** A ticket opened by hand (button or voice). Returns its id. */
+    fun newTicket(c: Context, name: String, text: String, pkg: String = "manual"): String {
+        add(c, name, text.ifBlank { "פנייה שנפתחה ידנית" }, pkg, System.currentTimeMillis())
+        return idFor(c, name)
     }
 
     data class Line(val sender: String, val text: String, val at: String, val source: String)
 
     /** All messages of a ticket, oldest first. Null when Firebase can't be read. */
-    fun ticketMessages(c: Context, person: String): List<Line>? {
+    fun ticketMessages(c: Context, ticketId: String): List<Line>? {
         return try {
             val tok = token(c) ?: return null
             val q = JSONObject().put("structuredQuery", JSONObject()
                 .put("from", JSONArray().put(JSONObject().put("collectionId", "messages")))
                 .put("where", JSONObject().put("fieldFilter", JSONObject()
                     .put("field", JSONObject().put("fieldPath", "ticket")).put("op", "EQUAL")
-                    .put("value", str(sha(person)))))
+                    .put("value", str(ticketId))))
                 .put("limit", 3000))
             val r = http("POST", "$BASE:runQuery", q.toString(), tok)
             if (r.code !in 200..299) return null
@@ -502,4 +689,81 @@ object Fs {
             out.sortedBy { it.at }
         } catch (e: Exception) { null }
     }
+
+    /** One person who wrote in two places (WhatsApp and mail): everything of [from] moves into [into]. */
+    fun merge(c: Context, from: Ticket, into: Ticket): Boolean = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val q = JSONObject().put("structuredQuery", JSONObject()
+            .put("from", JSONArray().put(JSONObject().put("collectionId", "messages")))
+            .put("where", JSONObject().put("fieldFilter", JSONObject()
+                .put("field", JSONObject().put("fieldPath", "ticket")).put("op", "EQUAL").put("value", str(from.id))))
+            .put("select", JSONObject().put("fields", JSONArray().put(JSONObject().put("fieldPath", "ticket"))))
+            .put("limit", 5000))
+        val r = http("POST", "$BASE:runQuery", q.toString(), tok)
+        if (r.code !in 200..299) throw RuntimeException()
+        val names = ArrayList<String>()
+        val arr = JSONArray(r.body)
+        for (i in 0 until arr.length()) arr.getJSONObject(i).optJSONObject("document")?.optString("name")?.let { names.add(it) }
+        for (chunk in names.chunked(200)) {
+            val writes = JSONArray()
+            for (n in chunk) writes.put(JSONObject()
+                .put("update", JSONObject().put("name", n).put("fields", JSONObject().put("ticket", str(into.id))))
+                .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("ticket"))))
+            if (http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok).code !in 200..299) throw RuntimeException()
+        }
+        val aliases = JSONArray()
+        (listOf(from.name) + from.aliases).filter { it.isNotBlank() && it != into.name }.distinct().forEach { aliases.put(str(it)) }
+        val srcs = JSONArray(); from.srcs.forEach { srcs.put(str(it)) }
+        val writes = JSONArray()
+            .put(JSONObject()
+                .put("update", JSONObject().put("name", "$DB/tickets/${into.id}").put("fields", JSONObject()
+                    .put("note", str("אוחדה עם ${from.name}: אותו אדם, הכול בפנייה אחת"))))
+                .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("note")))
+                .put("updateTransforms", JSONArray()
+                    .put(JSONObject().put("fieldPath", "aliases").put("appendMissingElements", JSONObject().put("values", aliases)))
+                    .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements", JSONObject().put("values", srcs)))
+                    .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", names.size.toString())))))
+            .put(JSONObject().put("delete", "$DB/tickets/${from.id}"))
+        val ok = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
+        dropIndex()
+        ok
+    } catch (e: Exception) { false }
+
+    // ---------- manager tasks ----------
+
+    /** prio: urgent | normal | later. src: wa | mail | hand | voice. */
+    data class Task(val id: String, val text: String, val prio: String, val due: String, val src: String,
+                    val done: Boolean, val created: String, val from: String)
+
+    private fun taskFields(t: Task) = JSONObject()
+        .put("text", str(t.text)).put("prio", str(t.prio)).put("due", str(t.due)).put("src", str(t.src))
+        .put("done", JSONObject().put("booleanValue", t.done)).put("from", str(t.from))
+        .put("created", JSONObject().put("timestampValue", t.created.ifEmpty { ts(System.currentTimeMillis()) }))
+
+    fun tasks(c: Context): List<Task>? = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val r = http("GET", "$BASE/tasks?pageSize=300", null, tok)
+        if (r.code !in 200..299) null else {
+            val docs = JSONObject(r.body).optJSONArray("documents") ?: JSONArray()
+            (0 until docs.length()).map { docs.getJSONObject(it) }.map { d ->
+                val f = d.getJSONObject("fields")
+                fun s(k: String) = f.optJSONObject(k)?.optString("stringValue") ?: ""
+                Task(d.getString("name").substringAfterLast('/'), s("text"), s("prio").ifEmpty { "normal" }, s("due"), s("src"),
+                    f.optJSONObject("done")?.optBoolean("booleanValue") ?: false,
+                    f.optJSONObject("created")?.optString("timestampValue") ?: "", s("from"))
+            }.sortedByDescending { it.created }
+        }
+    } catch (e: Exception) { null }
+
+    fun saveTask(c: Context, t: Task): Boolean = try {
+        val tok = token(c)
+        tok != null && http("PATCH", "$BASE/tasks/${t.id}", JSONObject().put("fields", taskFields(t)).toString(), tok).code in 200..299
+    } catch (e: Exception) { false }
+
+    fun deleteTask(c: Context, id: String): Boolean = try {
+        val tok = token(c)
+        tok != null && http("DELETE", "$BASE/tasks/$id", null, tok).code in 200..299
+    } catch (e: Exception) { false }
+
+    fun nowTs() = ts(System.currentTimeMillis())
 }

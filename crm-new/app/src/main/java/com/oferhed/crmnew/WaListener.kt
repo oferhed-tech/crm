@@ -5,11 +5,19 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 
-/** Stage 1: every new WhatsApp (Business) message notification goes to Firebase. */
+/**
+ * Reads the phone's notifications: WhatsApp messages, mails of the mailboxes set in Settings,
+ * and missed calls (a note only on an open ticket of the same caller).
+ */
 class WaListener : NotificationListenerService() {
 
     companion object {
         val PACKAGES = setOf("com.whatsapp.w4b", "com.whatsapp")
+        val MAIL = setOf(Profile.GMAIL, Profile.OUTLOOK)
+        val DIALERS = setOf("com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer",
+            "com.android.server.telecom", "com.android.phone", "com.samsung.android.incallui")
+        private val MISSED = Regex("שלא נענ|לא נענ|missed call", RegexOption.IGNORE_CASE)
+        private val COUNT_TITLE = Regex("^\\d+ ")
         @Volatile var lastSeen: String = ""
 
         /** Invisible direction marks that WhatsApp puts around names and numbers. */
@@ -37,8 +45,10 @@ class WaListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
-            if (sbn.packageName !in PACKAGES) return
             val n = sbn.notification ?: return
+            if (sbn.packageName in DIALERS) { call(sbn, n); return }
+            if (sbn.packageName in MAIL) { mail(sbn, n); return }
+            if (sbn.packageName !in PACKAGES) return
             if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
             if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return
             val ex = n.extras ?: return
@@ -70,6 +80,12 @@ class WaListener : NotificationListenerService() {
                     // only for plain notices, so a resident who writes "גיבוי" still gets through
                     if (style == null && SYSTEM_TEXT.containsMatchIn(text)) continue
                     if (Regex("^\\d+ (הודעות חדשות|new messages)").containsMatchIn(text)) continue
+                    if (Profile.isManager(app, title)) { Tasks.fromManager(app, text, "wa", title); lastSeen = title; continue }
+                    // a voice message: the recording is found and written out first, then it goes in as usual
+                    if (VoiceNotes.handle(app, title, text, pkg, at) { words ->
+                            Filter.incoming(app, title, words, pkg, at)
+                            try { Filter.process(app) } catch (_: Exception) {}
+                        }) { lastSeen = title; continue }
                     Filter.incoming(app, title, text, pkg, at)
                     lastSeen = title
                 }
@@ -77,5 +93,48 @@ class WaListener : NotificationListenerService() {
             }.start()
         } catch (_: Exception) {
         }
+    }
+
+    /** A mail notification of a mailbox the user listed. Title = sender, text = subject and the start of the mail. */
+    private fun mail(sbn: StatusBarNotification, n: Notification) {
+        if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        val ex = n.extras ?: return
+        val sender = clean(ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return)
+        if (sender.isEmpty() || COUNT_TITLE.containsMatchIn(sender) || sender in setOf("Gmail", "Outlook")) return
+        val account = ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        val app = applicationContext
+        Profile.boxFor(app, sbn.packageName, account) ?: return
+        val text = clean((ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty())
+        if (text.isEmpty()) return
+        val pkg = sbn.packageName
+        val at = sbn.postTime
+        Thread {
+            if (Filter.isFamily(app, sender)) return@Thread
+            if (Profile.isManager(app, sender, account)) { Tasks.fromManager(app, text, "mail", sender); return@Thread }
+            Filter.incoming(app, sender, "מייל: " + text.take(3000), pkg, at)
+            try { Filter.process(app) } catch (_: Exception) {}
+        }.start()
+    }
+
+    private val callsDone = LinkedHashSet<String>()
+
+    /** A missed call: a note only on an open ticket of the same caller. Nothing else ever opens. */
+    private fun call(sbn: StatusBarNotification, n: Notification) {
+        val ex = n.extras ?: return
+        val title = clean(ex.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty())
+        val text = clean(ex.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty())
+        val missed = n.category == "missed_call" || MISSED.containsMatchIn(title) || MISSED.containsMatchIn(text)
+        if (!missed) return
+        val caller = (if (MISSED.containsMatchIn(title)) text else title).trim()
+        if (caller.isEmpty() || MISSED.containsMatchIn(caller) || COUNT_TITLE.containsMatchIn(caller)) return
+        val key = caller + "|" + (sbn.postTime / 60_000)
+        if (!callsDone.add(key)) return
+        while (callsDone.size > 200) callsDone.remove(callsDone.first())
+        val app = applicationContext
+        val at = sbn.postTime
+        Thread {
+            if (Filter.isFamily(app, caller)) return@Thread
+            if (Fs.missedCall(app, caller, at)) lastSeen = "שיחה שלא נענתה: $caller"
+        }.start()
     }
 }

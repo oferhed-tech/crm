@@ -74,13 +74,14 @@ class ScreenReader : AccessibilityService() {
         val app = applicationContext
         Thread {
             // only someone who already has a ticket
-            val person = Fs.allTicketNames(app).firstOrNull { WaListener.clean(it) == name }
+            val idx = Fs.index(app)[name]
                 ?: run { lastNote = "$name: אין לו פנייה, לא נשמר"; return@Thread }
-            val have = Fs.ticketTexts(app, person) ?: run { lastNote = "לא הצלחתי לקרוא את הפנייה של $person"; return@Thread }
+            val person = idx.name
+            val have = Fs.ticketTexts(app, idx.id) ?: run { lastNote = "לא הצלחתי לקרוא את הפנייה של $person"; return@Thread }
             val add = fresh.filter { Fs.flat(it.text) !in have }
-                .map { Fs.Shared(if (it.out) "עופר" else name, it.text, it.at) }
+                .map { Fs.Shared(if (it.out) Profile.myLabel(app) else name, it.text, it.at) }
             if (add.isEmpty()) { lastNote = "$person: ${fresh.size} הודעות על המסך, כולן כבר בפנייה"; return@Thread }
-            val n = Fs.saveRead(app, person, add, "וואטסאפ מהמסך")
+            val n = Fs.saveTo(app, idx.id, add, "וואטסאפ מהמסך", "wa")
             lastNote = if (n > 0) "נקראו $n הודעות חדשות מהצ'אט של $person" else "קריאת הצ'אט של $person לא נשמרה"
         }.start()
     }
@@ -119,15 +120,17 @@ class ScreenReader : AccessibilityService() {
         val cleanShown = shown.map { WaListener.clean(it) }
         val app = applicationContext
         Thread {
-            val names = Fs.allTicketNames(app)
+            val names = Fs.index(app)
             // the sender: a ticket name that stands alone (or with an address) on the mail's screen
-            val person = names.firstOrNull { n -> val c = WaListener.clean(n); c.length > 1 &&
+            val hit = names.keys.firstOrNull { c -> c.length > 1 &&
                 cleanShown.any { it == c || it.startsWith("$c <") || it.startsWith("$c ‏<") } } ?: return@Thread
+            val idx = names[hit]!!
+            val person = idx.name
             mailsDone.add(key)
-            val have = Fs.ticketTexts(app, person) ?: return@Thread
+            val have = Fs.ticketTexts(app, idx.id) ?: return@Thread
             val text = "מייל: " + body.take(6000)
             if (Fs.flat(text) in have) return@Thread
-            val n = Fs.saveRead(app, person, listOf(Fs.Shared(person, text, System.currentTimeMillis())), "Outlook מהמסך")
+            val n = Fs.saveTo(app, idx.id, listOf(Fs.Shared(hit, text, System.currentTimeMillis())), "אאוטלוק מהמסך", "mail")
             lastNote = if (n > 0) "נקרא מייל של $person" else "קריאת המייל לא נשמרה"
         }.start()
     }
@@ -141,7 +144,7 @@ class ScreenReader : AccessibilityService() {
     }
 }
 
-/** Turns the rows of an open WhatsApp chat into messages (taken from עוזר עופר's reader). */
+/** Turns the rows of an open WhatsApp chat into messages. */
 object ChatRows {
     data class Row(val parts: List<Pair<String, String>>) {
         fun of(id: String) = parts.firstOrNull { it.first == id }?.second

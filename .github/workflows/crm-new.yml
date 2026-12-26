@@ -34,7 +34,7 @@ jobs:
         with:
           tag_name: crm-new-latest
           target_commitish: crm-new
-          name: CRM חדש – בדיקת קליטה
+          name: המוקד שלי
           body: "גרסה ${{ github.run_number }}. להורדה: crm-new.apk"
           make_latest: false
           prerelease: true
