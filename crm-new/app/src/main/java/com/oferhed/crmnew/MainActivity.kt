@@ -85,7 +85,7 @@ class MainActivity : Activity() {
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(text(23f, true).apply { this.text = "המוקד שלי" })
+        titles.addView(text(24f, true, Style.T.accent).apply { this.text = "המוקד שלי"; letterSpacing = 0.02f })
         titles.addView(text(12f, color = Style.T.muted).apply { this.text = "כל הפניות במקום אחד" })
         top.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(round("🎤") { listen() }, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(6) })
@@ -260,29 +260,32 @@ class MainActivity : Activity() {
     private fun ticketCard(t: Fs.Ticket): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setStroke(dp(1), Style.T.border); setColor(Style.T.surface) }
+            setPadding(dp(16), dp(12), dp(16), dp(11))
+            background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setStroke(dp(1), if (t.urgent) Style.GOLD else Style.T.border); setColor(Style.T.surface) }
         }
+        // the name and the division on one line
         val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        r1.addView(text(16f, true).apply { this.text = t.name; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
+        r1.addView(text(16f, true).apply { this.text = t.name; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f))
         if (t.urgent) r1.addView(TextView(this).apply {
-            text = "דחוף"; textSize = 11f; setTextColor(0xFFFFFFFF.toInt()); setPadding(dp(8), dp(2), dp(8), dp(2))
-            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.T.danger) }
+            text = "דחוף"; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Style.ON_GOLD); setPadding(dp(9), dp(2), dp(9), dp(2))
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.GOLD) }
         }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
-        r1.addView(text(11f, color = Style.T.muted).apply { this.text = ago(t.hours()) })
-        card.addView(r1)
-        card.addView(text(14f, color = Style.T.sub).apply { this.text = t.summary.ifBlank { t.lastText }; maxLines = 2; setPadding(0, dp(3), 0, dp(5)) })
-        val r3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        r3.addView(TextView(this).apply {
-            text = if (t.div.isEmpty()) "בלי מחלקה" else t.div + (if (t.dep.isEmpty()) "" else " · ${t.dep}")
-            textSize = 11f; setTextColor(Style.T.text); setPadding(dp(8), dp(2), dp(8), dp(2))
-            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.T.soft) }
+        r1.addView(TextView(this).apply {
+            val none = t.div.isEmpty()
+            text = if (none) "בלי מחלקה" else t.div + (if (t.dep.isEmpty()) "" else " · ${t.dep}")
+            textSize = 11f; maxLines = 1; setTextColor(if (none) Style.T.muted else Style.T.text); setPadding(dp(9), dp(2), dp(9), dp(2))
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); if (none) setStroke(dp(1), Style.T.border) else setColor(Style.T.soft) }
         })
-        val icons = t.srcs.mapNotNull { when (it) { "wa" -> "וואטסאפ"; "mail" -> "מייל"; else -> null } }.joinToString(" · ") +
-            (if (t.calls > 0) "  📞 ${t.calls}" else "")
-        r3.addView(text(11f, color = Style.T.muted).apply { this.text = "  $icons" }, LinearLayout.LayoutParams(0, -2, 1f))
-        if (t.stale) r3.addView(text(11f, color = Style.T.muted).apply { this.text = "• שבוע בלי תזוזה" })
-        card.addView(r3)
+        card.addView(r1)
+        // one short line: the summary, or the last message until there is one
+        card.addView(text(14f, color = Style.T.sub).apply {
+            this.text = t.summary.takeIf { it.isNotBlank() && it != "-" } ?: t.lastText
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, dp(5), 0, dp(5))
+        })
+        val icons = t.srcs.mapNotNull { when (it) { "wa" -> "וואטסאפ"; "mail" -> "מייל"; else -> null } }
+        val meta = (listOf(ago(t.hours())) + icons + (if (t.calls > 0) listOf("📞 ${t.calls}") else emptyList()) +
+            (if (t.stale) listOf("שבוע בלי תזוזה") else emptyList())).joinToString("  ·  ")
+        card.addView(text(11f, color = Style.T.muted).apply { this.text = meta; maxLines = 1 })
         swipe(card, t)
         return card
     }
