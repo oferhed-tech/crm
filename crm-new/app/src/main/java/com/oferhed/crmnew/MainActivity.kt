@@ -62,6 +62,7 @@ class MainActivity : Activity() {
     private lateinit var followBox: LinearLayout
     private lateinit var followList: LinearLayout
     private var showDoneFollow = false
+    private lateinit var autoBtn: TextView
     private lateinit var meetBox: LinearLayout
     private lateinit var meetList: LinearLayout
     private var pendingRecord: Meetings.Meeting? = null
@@ -217,6 +218,12 @@ class MainActivity : Activity() {
             setPadding(0, dp(4), 0, dp(4))
         })
         val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        autoBtn = text(13f, true, Style.T.accent).apply {
+            setPadding(dp(12), dp(8), dp(12), dp(8)); visibility = View.GONE
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Style.T.soft) }
+            setOnClickListener { showAuto() }
+        }
+        inner.addView(autoBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         unclearBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inner.addView(unclearBox)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -285,6 +292,9 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        val autoN = Archive.autoList(all).size
+        autoBtn.visibility = if (autoN > 0 && query.isEmpty()) View.VISIBLE else View.GONE
+        autoBtn.text = "🗄 נכנסו לארכיון לבד · $autoN · לבדיקה"
         stabs.removeAllViews()
         if (status == "closed") status = "new"
         for ((k, l) in OPEN_TABS) {
@@ -486,6 +496,38 @@ class MainActivity : Activity() {
     // ---------- manager tasks ----------
 
     private lateinit var taskList: LinearLayout
+
+    /** The safeguard: everything the app moved to the archive by itself, to keep there or bring back. */
+    private fun showAuto() {
+        val items = Archive.autoList(all)
+        if (items.isEmpty()) return
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(8)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        val d = AlertDialog.Builder(this, Style.dialogTheme()).setTitle("נכנסו לארכיון לבד (${items.size})")
+            .setView(ScrollView(this).apply { addView(box) }).setNegativeButton("סגירה") { _, _ -> refresh() }.create()
+        box.addView(text(12.5f, color = Style.T.muted).apply { this.text = "שיחות שהאפליקציה העבירה לבד, כי לא נראתה בהן בקשה. שום דבר לא נמחק."; setPadding(0, 0, 0, dp(8)) })
+        for (t in items) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
+            }
+            row.addView(text(15f, true).apply { this.text = t.name })
+            row.addView(text(13f, color = Style.T.sub).apply { this.text = listOf(t.closeReason.ifBlank { "משפחה וחברים" }, t.summary.ifBlank { t.lastText }.take(80)).filter { it.isNotBlank() }.joinToString(" · ") })
+            row.setOnClickListener { startActivity(Intent(this, TicketActivity::class.java).putExtra("id", t.id)) }
+            val acts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
+            fun act(label: String, primary: Boolean, f: () -> Boolean) = TextView(this).apply {
+                this.text = label; textSize = 13.5f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(8), 0, dp(8))
+                setTextColor(if (primary) Style.T.onAccent else Style.T.text)
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (primary) Style.T.accent else Style.T.soft) }
+                setOnClickListener { isEnabled = false; Thread { val ok = f(); ui.post { if (ok) row.visibility = View.GONE else { isEnabled = true; Toast.makeText(this@MainActivity, "לא נשמר, אין חיבור", Toast.LENGTH_SHORT).show() } } }.start() }
+            }
+            acts.addView(act("להשאיר", false) { Archive.keep(this, t) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+            acts.addView(act("להחזיר לפניות", true) { Archive.restore(this, t, "new") }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(acts)
+            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+        d.setOnDismissListener { refresh() }
+        d.show()
+    }
 
     // ---------- meetings from the phone's calendar (Outlook synced), read-only ----------
 

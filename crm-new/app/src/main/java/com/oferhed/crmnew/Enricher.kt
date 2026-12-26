@@ -37,7 +37,7 @@ object Enricher {
             // a friendly chat with no request for the office: to the archive by itself (nothing deleted);
             // a real request from the same person later opens a normal ticket
             val friendly = !e.request || FRIENDLY.containsMatchIn(e.summary)
-            if (friendly && t.status == "new" && !e.urgent) {
+            if (friendly && t.status == "new" && !e.urgent && t.id !in Archive.restored(c)) {
                 Fs.updateTicket(c, t.id, mapOf("closeReason" to "שיחה חברית"))
                 Archive.queue(c, t, "שיחה חברית, בלי בקשה")
             }
@@ -51,7 +51,7 @@ object Enricher {
     fun sweepFriendly(c: Context, tickets: List<Fs.Ticket>): Int {
         var n = 0
         for (t in tickets) {
-            if (t.archived || t.status != "new" || t.urgent || !FRIENDLY.containsMatchIn(t.summary)) continue
+            if (t.archived || t.status != "new" || t.urgent || !FRIENDLY.containsMatchIn(t.summary) || t.id in Archive.restored(c)) continue
             Fs.updateTicket(c, t.id, mapOf("closeReason" to "שיחה חברית"))
             if (Archive.queue(c, t, "שיחה חברית, בלי בקשה")) n++
         }

@@ -99,7 +99,7 @@ object Filter {
         if (family(c).isEmpty() && familyPhones(c).isEmpty()) return 0
         var n = 0
         for (t in tickets) {
-            if (t.archived || t.status == "closed") continue
+            if (t.archived || t.status == "closed" || t.id in Archive.restored(c)) continue
             val ph = t.phone.filter { it.isDigit() }
             val fam = isFamily(c, t.name) || t.aliases.any { isFamily(c, it) } || (ph.length >= 9 && ph.takeLast(9) in familyPhones(c))
             if (fam && Archive.queue(c, t, "משפחה וחברים")) n++

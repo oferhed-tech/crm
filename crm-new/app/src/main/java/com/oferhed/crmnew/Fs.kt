@@ -230,7 +230,9 @@ object Fs {
         /** A new matter of someone who had a ticket before: that ticket's id and what it was about. */
         val prev: String = "", val prevAbout: String = "",
         /** Hidden from the main list. Never deleted: the Sheet keeps every ticket. */
-        val archived: Boolean = false, val closeReason: String = ""
+        val archived: Boolean = false, val closeReason: String = "",
+        /** Moved to the archive by the app itself (friendly chat, family), not yet looked at by the user. */
+        val autoArch: Boolean = false
     ) {
         /** Hours since anything moved on this ticket. */
         fun hours(): Long = try {
@@ -251,7 +253,7 @@ object Fs {
         }
         return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText"), s("source"), n("count"),
             f.optJSONObject("updatedAt")?.optString("timestampValue") ?: "", normStatus(s("status")), s("div"), s("dep"),
-            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"))
+            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"), b("autoArch"))
     }
 
     /** Tickets, the latest first. Null when Firebase can't be read. */

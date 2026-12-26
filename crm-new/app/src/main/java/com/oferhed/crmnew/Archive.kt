@@ -56,16 +56,27 @@ object Archive {
 
     /** Closes a ticket and marks it for the archive; it moves once the Sheet has it. */
     fun queue(c: Context, t: Fs.Ticket, reason: String): Boolean {
-        val ok = Fs.updateTicket(c, t.id, mapOf("status" to "closed", "note" to "עברה לארכיון: $reason"))
+        val ok = Fs.updateTicket(c, t.id, mapOf("status" to "closed", "note" to "עברה לארכיון לבד: $reason", "autoArch" to true))
         if (ok) prefs(c).edit().putBoolean("ask_${t.id}", true).apply()
         return ok
     }
 
-    /** Takes a ticket back out of the archive, as "בטיפול". */
-    fun restore(c: Context, t: Fs.Ticket): Boolean {
+    /** Takes a ticket back out of the archive, as "בטיפול" (or as a new ticket). */
+    fun restore(c: Context, t: Fs.Ticket, status: String = "work"): Boolean {
         forget(c, t.id)
-        return Fs.updateTicket(c, t.id, mapOf("archived" to false, "status" to "work"))
+        prefs(c).edit().putStringSet("restored", (restored(c) + t.id).toList().takeLast(2000).toSet()).apply()
+        return Fs.updateTicket(c, t.id, mapOf("archived" to false, "status" to status, "autoArch" to false, "closeReason" to "",
+            "note" to "הוחזרה מהארכיון לפניות"))
     }
+
+    /** Tickets the user brought back: the app never moves them to the archive by itself again. */
+    fun restored(c: Context): Set<String> = prefs(c).getStringSet("restored", emptySet()) ?: emptySet()
+
+    /** The user looked at a ticket the app archived by itself and agrees: it stays archived and leaves the list. */
+    fun keep(c: Context, t: Fs.Ticket) = Fs.updateTicket(c, t.id, mapOf("autoArch" to false))
+
+    /** What the app moved to the archive by itself and the user has not looked at yet. */
+    fun autoList(all: List<Fs.Ticket>) = all.filter { it.autoArch && it.status == "closed" }.sortedByDescending { millis(it.updated) }
 
     /** "2026-12" style key of a ticket's last movement, in local time. */
     fun monthKey(t: Fs.Ticket): String {

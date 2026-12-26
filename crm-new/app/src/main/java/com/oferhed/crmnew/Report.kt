@@ -38,14 +38,35 @@ object Report {
                     labels.add(if (m % 12 == 0) (if (m == 12) "שנה" else "${m / 12} שנים") else "$m חודשים"); months.add(m); m += 3
                 }
                 labels.add("הכל"); months.add(0)
-                AlertDialog.Builder(a, Style.dialogTheme()).setTitle("דוח לאקסל: איזה טווח?")
-                    .setItems(labels.toTypedArray()) { _, i -> Thread { make(a, all, months[i], labels[i]) }.start() }
-                    .setNegativeButton("ביטול", null).show()
+                val kinds = arrayOf("פניות פתוחות", "פניות שטופלו", "שיחות בלי בקשה עירונית", "הכל")
+                val on = booleanArrayOf(true, true, false, false)
+                AlertDialog.Builder(a, Style.dialogTheme()).setTitle("דוח לאקסל: מה לכלול?")
+                    .setMultiChoiceItems(kinds, on) { d, i, v ->
+                        on[i] = v
+                        val lv = (d as AlertDialog).listView
+                        if (i == 3) for (k in 0..2) { on[k] = v; lv.setItemChecked(k, v) }
+                        else if (!v && on[3]) { on[3] = false; lv.setItemChecked(3, false) }
+                    }
+                    .setPositiveButton("הבא") { _, _ ->
+                        val pick = if (on[3]) setOf(0, 1, 2) else (0..2).filter { on[it] }.toSet()
+                        if (pick.isEmpty()) { Toast.makeText(a, "לא נבחר כלום", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
+                        val what = if (pick.size == 3) "הכל" else pick.joinToString(", ") { kinds[it] }
+                        AlertDialog.Builder(a, Style.dialogTheme()).setTitle("דוח לאקסל: איזה טווח?")
+                            .setItems(labels.toTypedArray()) { _, i -> Thread { make(a, all.filter { kindOf(it) in pick }, months[i], labels[i], what) }.start() }
+                            .setNegativeButton("ביטול", null).show()
+                    }.setNegativeButton("ביטול", null).show()
             }
         }.start()
     }
 
-    private fun make(a: Activity, all: List<Fs.Ticket>, months: Int, label: String) {
+    /** 0 open, 1 handled, 2 a friendly chat with no request. */
+    private fun kindOf(t: Fs.Ticket) = when {
+        t.closeReason == "שיחה חברית" -> 2
+        t.status != "closed" -> 0
+        else -> 1
+    }
+
+    private fun make(a: Activity, all: List<Fs.Ticket>, months: Int, label: String, what: String = "הכל") {
         try {
             val from = if (months == 0) 0L else monthsBack(months)
             val list = all.filter { Archive.millis(it.updated) >= from }.sortedByDescending { Archive.millis(it.updated) }
@@ -55,6 +76,7 @@ object Report {
 
             val sum = ArrayList<List<Any>>()
             sum.add(listOf("דוח פניות", label))
+            sum.add(listOf("כולל", what))
             sum.add(listOf("מתאריך", if (from == 0L) (list.lastOrNull()?.let { Export.local(it.updated, "dd/MM/yyyy") } ?: "") else day.format(Date(from))))
             sum.add(listOf("עד", day.format(Date())))
             sum.add(listOf("", ""))
