@@ -81,6 +81,7 @@ object Meetings {
                     if (cals.isNotEmpty() && cur.getLong(5) !in cals) continue
                     if (cur.getInt(6) == 1) continue // all-day items are not meetings
                     if (cur.getInt(7) == CalendarContract.Instances.STATUS_CANCELED) continue
+                    if (FOCUS.containsMatchIn(cur.getString(1) ?: "")) continue // focus time is not a meeting
                     val ev = cur.getLong(0)
                     val (names, mails) = people(c, ev)
                     out.add(Meeting(ev, cur.getString(1) ?: "(בלי כותרת)", cur.getLong(2), cur.getLong(3), cur.getString(4) ?: "", names, mails))
@@ -89,6 +90,8 @@ object Meetings {
         } catch (_: Exception) {}
         return out
     }
+
+    private val FOCUS = Regex("זמן התמקדות|זמן ריכוז|focus time|^focus$", RegexOption.IGNORE_CASE)
 
     private fun words(s: String) = WaListener.clean(s).split(' ').filter { it.length >= 2 }
 

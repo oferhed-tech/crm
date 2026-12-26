@@ -1,0 +1,15 @@
+package com.oferhed.crmnew
+
+import android.content.Context
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** The last mail the app saw, and what it did with it: for the line in Settings. */
+object MailLog {
+    private fun p(c: Context) = c.getSharedPreferences("crmnew_maillog", Context.MODE_PRIVATE)
+    fun note(c: Context, what: String) {
+        p(c).edit().putString("last", SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date()) + " · " + what.take(160)).apply()
+    }
+    fun last(c: Context): String = p(c).getString("last", "") ?: ""
+}

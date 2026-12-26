@@ -71,6 +71,7 @@ object SheetSync {
             if (text.isBlank() || Filter.isFamily(c, name)) continue
             if (Profile.isManager(c, name, mail)) { Tasks.fromManager(c, text, "mail", name); continue }
             Filter.incoming(c, name, "מייל: " + text.take(3000), Profile.GMAIL, at)
+            MailLog.note(c, "ג'ימייל מ-$name: נקלט דרך הגיליון")
         }
         p(c).edit().putString("seen", ids.takeLast(300).joinToString(",")).apply()
         if (any) { WaListener.lastSeen = "מייל ישיר מ-${box.address.ifBlank { "ג'ימייל" }}"; try { Filter.process(c) } catch (_: Exception) {} }

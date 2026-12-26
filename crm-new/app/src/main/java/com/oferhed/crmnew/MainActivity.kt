@@ -42,6 +42,10 @@ class MainActivity : Activity() {
     private var tab = "inbox"
     private var status = "new"
     private var query = ""
+    /** The source filter: "" all, "wa", "mail", "call". */
+    private var src = ""
+    private lateinit var srcRow: LinearLayout
+    private val SOURCES = listOf(Triple("", "", "הכל"), Triple("wa", "💬", "וואטסאפ"), Triple("mail", "✉️", "מייל"), Triple("call", "📞", "שיחות"))
     private var all: List<Fs.Ticket> = emptyList()
     private lateinit var body: LinearLayout
     private val tabViews = HashMap<String, TextView>()
@@ -134,10 +138,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL; setPadding(dp(6), dp(6), dp(6), dp(10))
             background = GradientDrawable().apply { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
         }
-        for ((k, l) in listOf("inbox" to "👥\nפניות", "follow" to "📌\nמטלות", "meetings" to "📅\nפגישות", "tasks" to "📋\nמשימות מנהל", "depts" to "🏢\nמחלקות", "settings" to "⚙️\nהגדרות")) {
+        // the tabs: every icon and every label the same size (Settings is in the ⋮ menu)
+        for ((k, icon, l) in listOf(Triple("inbox", "👥", "פניות"), Triple("follow", "📌", "מטלות"), Triple("meetings", "📅", "פגישות"),
+                Triple("tasks", "📋", "משימות"), Triple("depts", "🏢", "מחלקות"))) {
+            val sp = android.text.SpannableString("$icon\n$l")
+            sp.setSpan(android.text.style.AbsoluteSizeSpan(22, true), 0, icon.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             val v = TextView(this).apply {
-                text = l; textSize = 12f; gravity = Gravity.CENTER; maxLines = 2; setPadding(dp(2), dp(5), dp(2), dp(5))
-                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                text = sp; textSize = 12f; gravity = Gravity.CENTER; maxLines = 2; setPadding(dp(2), dp(4), dp(2), dp(4))
                 setOnClickListener { show(k) }
             }
             tabViews[k] = v
@@ -213,6 +220,8 @@ class MainActivity : Activity() {
         stabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         stabsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; layoutDirection = View.LAYOUT_DIRECTION_RTL; addView(stabs) }
         inbox.addView(stabsScroll)
+        srcRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
+        inbox.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; layoutDirection = View.LAYOUT_DIRECTION_RTL; addView(srcRow) })
         inbox.addView(text(11f, color = Style.T.muted).apply {
             this.text = "דחוף קודם. החלקה ימינה: טופל · החלקה שמאלה: למחלקה"
             setPadding(0, dp(4), 0, dp(4))
@@ -287,6 +296,7 @@ class MainActivity : Activity() {
         val q = query
         val qd = q.filter { it.isDigit() }
         return all.filter { if (q.isEmpty()) it.status == status && !it.archived else true }
+            .filter { src.isEmpty() || src in it.srcs }
             .filter { q.isEmpty() || it.name.contains(q) || it.summary.contains(q) || it.lastText.contains(q) || it.div.contains(q) || it.dep.contains(q) ||
                 it.aliases.any { a -> a.contains(q) } || (qd.length >= 3 && it.phone.filter { c -> c.isDigit() }.contains(qd)) }
             .sortedWith(compareByDescending<Fs.Ticket> { it.urgent }.thenBy { it.updated })
@@ -299,14 +309,31 @@ class MainActivity : Activity() {
         stabs.removeAllViews()
         if (status == "closed") status = "new"
         for ((k, l) in OPEN_TABS) {
-            val n = all.count { it.status == k && !it.archived }
+            val mine = all.filter { it.status == k && !it.archived }
+            val n = mine.size
             val on = k == status
+            val split = SOURCES.drop(1).map { (key, icon, _) -> icon to mine.count { key in it.srcs } }.filter { it.second > 0 }.joinToString(" · ") { "${it.first}${it.second}" }
             stabs.addView(TextView(this).apply {
-                text = "$l  $n"; textSize = 13f; setTextColor(if (on) Style.T.onAccent else Style.T.text)
+                text = if (split.isEmpty()) "$l  $n" else "$l  $n\n$split"; gravity = Gravity.CENTER
+                textSize = 13f; setTextColor(if (on) Style.T.onAccent else Style.T.text)
                 if (on) typeface = Typeface.DEFAULT_BOLD
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); if (on) setColor(Style.T.accent) else { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) } }
                 setOnClickListener { status = k; render() }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        }
+        // the source row: all, WhatsApp, mail, calls; a tap filters the list
+        srcRow.removeAllViews()
+        val inStatus = all.filter { it.status == status && !it.archived }
+        for ((key, icon, name) in SOURCES) {
+            val n = if (key == "") inStatus.size else inStatus.count { key in it.srcs }
+            val on = key == src
+            srcRow.addView(TextView(this).apply {
+                text = (if (icon.isEmpty()) "" else "$icon ") + "$name $n"; textSize = 12.5f
+                setTextColor(if (on) Style.T.onAccent else Style.T.text); if (on) typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(if (on) Style.T.accent else Style.T.soft) }
+                setOnClickListener { src = key; render() }
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         }
         // the chosen status is always fully on screen ("חדשות" at the right edge was cut)
@@ -438,15 +465,16 @@ class MainActivity : Activity() {
     }
 
     private fun menu() {
-        val items = arrayOf("🗄 ארכיון", "📊 דוח לאקסל עם סיכום (בוחרים טווח)", "ייצוא הרשימה שעל המסך לאקסל", "סנכרון עם הגיליון עכשיו", "אשף הפתיחה")
+        val items = arrayOf("⚙️ הגדרות", "🗄 ארכיון", "📊 דוח לאקסל עם סיכום (בוחרים טווח)", "ייצוא הרשימה שעל המסך לאקסל", "סנכרון עם הגיליון עכשיו", "אשף הפתיחה")
         AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
             when (i) {
-                0 -> startActivity(Intent(this, ArchiveActivity::class.java).putExtra("q", query))
-                1 -> Report.pick(this)
-                2 -> Export.tickets(this, shown(), if (query.isNotEmpty()) "חיפוש" else Fs.STATUSES.firstOrNull { it.first == status }?.second ?: "")
-                3 -> if (!SheetSync.on(this)) Toast.makeText(this, "אין עדיין חלון לגיליון. מגדירים בהגדרות.", Toast.LENGTH_LONG).show()
+                0 -> show("settings")
+                1 -> startActivity(Intent(this, ArchiveActivity::class.java).putExtra("q", query))
+                2 -> Report.pick(this)
+                3 -> Export.tickets(this, shown(), if (query.isNotEmpty()) "חיפוש" else Fs.STATUSES.firstOrNull { it.first == status }?.second ?: "")
+                4 -> if (!SheetSync.on(this)) Toast.makeText(this, "אין עדיין חלון לגיליון. מגדירים בהגדרות.", Toast.LENGTH_LONG).show()
                      else Thread { SheetSync.sync(this); ui.post { Toast.makeText(this, SheetSync.lastNote, Toast.LENGTH_LONG).show(); refresh() } }.start()
-                4 -> startActivity(Intent(this, WizardActivity::class.java))
+                5 -> startActivity(Intent(this, WizardActivity::class.java))
             }
         }.show()
     }
@@ -1082,6 +1110,8 @@ class MainActivity : Activity() {
         inner.addView(btn("שמירת המנהל") { Profile.setManager(this, Profile.Manager(mn.text.toString(), mp.text.toString(), mm.text.toString())); saved() })
 
         inner.addView(h("תיבות מייל"))
+        inner.addView(small("מייל אחרון: " + MailLog.last(this).ifBlank { "עוד לא הגיע מייל מאז ההתקנה" }))
+        inner.addView(small("אאוטלוק: כל מייל שמגיע בהתראה נקלט, בלי קשר לכתובת. ג'ימייל: לפי התיבה שהגדרת."))
         inner.addView(small("ג'ימייל נקרא ישירות כשהחלון לגיליון מחובר (\"מחובר\"). אם החיבור נופל, התיבה עוברת לבד לקריאה מההתראות ומהמסך (\"דרך התראות\"), בלי שצריך לעשות כלום. אאוטלוק נקרא מההתראות ומהמסך."))
         val boxes = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun drawBoxes() {

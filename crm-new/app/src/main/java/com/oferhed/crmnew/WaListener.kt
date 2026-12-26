@@ -105,20 +105,26 @@ class WaListener : NotificationListenerService() {
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val ex = n.extras ?: return
         val sender = clean(ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return)
-        if (sender.isEmpty() || COUNT_TITLE.containsMatchIn(sender) || sender in setOf("Gmail", "Outlook")) return
-        val account = ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
         val app = applicationContext
-        val box = Profile.boxFor(app, sbn.packageName, account) ?: return
+        val appName = if (sbn.packageName == Profile.OUTLOOK) "אאוטלוק" else "ג'ימייל"
+        if (sender.isEmpty() || COUNT_TITLE.containsMatchIn(sender) || sender in setOf("Gmail", "Outlook")) {
+            if (sender.isNotEmpty()) MailLog.note(app, "$appName: דילגתי על התראה מסכמת (\"$sender\")"); return
+        }
+        val account = ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        // Outlook works like WhatsApp: every mail notification comes in, whatever account it names
+        val box = Profile.boxFor(app, sbn.packageName, account)
+        if (box == null && sbn.packageName != Profile.OUTLOOK) { MailLog.note(app, "$appName מ-$sender: דילגתי, התיבה לא מוגדרת באפליקציה"); return }
         // Gmail read directly: the notice only says a mail came, the script brings it in full
-        if (SheetSync.gmailLive(app, box)) { SheetSync.bg(app, soon = true); return }
+        if (box != null && SheetSync.gmailLive(app, box)) { SheetSync.bg(app, soon = true); MailLog.note(app, "$appName מ-$sender: ייקלט ישירות דרך הגיליון"); return }
         val text = clean((ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty())
-        if (text.isEmpty()) return
+        if (text.isEmpty()) { MailLog.note(app, "$appName מ-$sender: דילגתי, אין טקסט בהתראה"); return }
         val pkg = sbn.packageName
         val at = sbn.postTime
         Thread {
-            if (Filter.isFamily(app, sender)) return@Thread
-            if (Profile.isManager(app, sender, account)) { Tasks.fromManager(app, text, "mail", sender); return@Thread }
+            if (Filter.isFamily(app, sender)) { MailLog.note(app, "$appName מ-$sender: משפחה וחברים, לא נקלט"); return@Thread }
+            if (Profile.isManager(app, sender, account)) { Tasks.fromManager(app, text, "mail", sender); MailLog.note(app, "$appName מ-$sender: נכנס למשימות מנהל"); return@Thread }
             Filter.incoming(app, sender, "מייל: " + text.take(3000), pkg, at)
+            MailLog.note(app, "$appName מ-$sender: נקלט")
             try { Filter.process(app) } catch (_: Exception) {}
         }.start()
     }
