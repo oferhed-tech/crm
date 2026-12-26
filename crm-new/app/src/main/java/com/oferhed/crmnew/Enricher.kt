@@ -45,7 +45,7 @@ object Enricher {
         } finally { busy = false }
     }
 
-    private val FRIENDLY = Regex("שיחה חברית|שיחה אישית|ללא בקשה|בלי בקשה|אין בקשה")
+    private val FRIENDLY = Regex("שיחה חברית|שיחה אישית|ללא בקשה|בלי בקשה|אין בקשה|ללא טקסט|בלי טקסט|רק תמונ|תמונות בלבד|תמונה בלבד|סטיקר|ללא תוכן|בלי תוכן")
 
     /** New tickets whose summary already says it is a friendly chat with no request: to the archive. */
     fun sweepFriendly(c: Context, tickets: List<Fs.Ticket>): Int {

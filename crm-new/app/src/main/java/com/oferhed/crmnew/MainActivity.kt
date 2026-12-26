@@ -294,8 +294,8 @@ class MainActivity : Activity() {
 
     private fun render() {
         val autoN = Archive.autoList(all).size
-        autoBtn.visibility = if (autoN > 0 && query.isEmpty()) View.VISIBLE else View.GONE
-        autoBtn.text = "🗄 נכנסו לארכיון לבד · $autoN · לבדיקה"
+        autoBtn.visibility = if (query.isEmpty() && status == "new") View.VISIBLE else View.GONE
+        autoBtn.text = if (autoN > 0) "🗄 נכנסו לארכיון לבד · $autoN · לבדיקה" else "🗄 נכנסו לארכיון לבד · אין כרגע"
         stabs.removeAllViews()
         if (status == "closed") status = "new"
         for ((k, l) in OPEN_TABS) {
@@ -501,7 +501,7 @@ class MainActivity : Activity() {
     /** The safeguard: everything the app moved to the archive by itself, to keep there or bring back. */
     private fun showAuto() {
         val items = Archive.autoList(all)
-        if (items.isEmpty()) return
+        if (items.isEmpty()) { Toast.makeText(this, "כרגע אין שיחות שעברו לארכיון לבד. כשיהיו, הן יופיעו כאן לבדיקה.", Toast.LENGTH_LONG).show(); return }
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(8)); layoutDirection = View.LAYOUT_DIRECTION_RTL }
         val d = AlertDialog.Builder(this, Style.dialogTheme()).setTitle("נכנסו לארכיון לבד (${items.size})")
             .setView(ScrollView(this).apply { addView(box) }).setNegativeButton("סגירה") { _, _ -> refresh() }.create()
@@ -1061,7 +1061,8 @@ class MainActivity : Activity() {
         inner.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(6))
             addView(Style.back(this@MainActivity) { show("inbox") }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
-            addView(text(19f, true).apply { this.text = "הגדרות" })
+            addView(text(19f, true).apply { this.text = "הגדרות" }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(12f, color = Style.T.muted).apply { this.text = "גרסה " + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }) })
         })
 
         inner.addView(h("עליי"))
@@ -1115,12 +1116,19 @@ class MainActivity : Activity() {
         inner.addView(rd)
         inner.addView(btn("שמירה") { Filter.setReopenDays(this, rd.text.toString().toIntOrNull() ?: 7); saved() })
 
+        inner.addView(h("שיחות מוקלטות"))
+        inner.addView(small(if (CallRecs.isOn(this)) "פעיל. תיקייה: ${CallRecs.folderName(this)}. שיחה שבחרת להקליט מקבלת סיכום מג'מיני ונכנסת לפנייה של אותו אדם."
+            else "רק שיחות שאתה בוחר להקליט באפליקציית הטלפון. בוחרים פעם אחת את תיקיית ההקלטות (בסמסונג בדרך כלל Recordings/Call)."))
+        inner.addView(btn(if (CallRecs.isOn(this)) "בחירת תיקייה אחרת" else "בחירת תיקיית הקלטות השיחות") { pickCallRecs() })
+        if (CallRecs.isOn(this)) inner.addView(btn("ביטול קריאת ההקלטות") { CallRecs.clear(this); buildSettings() })
+
         inner.addView(h("סגנון"))
         val styles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
         for ((k, pal) in Style.ALL) {
             val on = Style.key(this) == k
             styles.addView(TextView(this).apply {
-                this.text = pal.name; textSize = 14f; gravity = Gravity.CENTER
+                this.text = pal.name; textSize = 14f; gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(4), 0, dp(4), 0)
+                setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 setTextColor(if (on) pal.onAccent else pal.text); if (on) typeface = Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply { cornerRadius = dp(19).toFloat(); setColor(if (on) pal.accent else pal.surface); setStroke(dp(1), pal.border) }
                 setOnClickListener { Style.set(this@MainActivity, k); getSharedPreferences("crmnew", MODE_PRIVATE).edit().putBoolean("openSettings", true).apply(); recreate() }
@@ -1171,11 +1179,6 @@ class MainActivity : Activity() {
         inner.addView(btn(if (VoiceNotes.isOn(this)) "הוספת תיקייה נוספת" else "בחירת התיקייה של וואטסאפ עסקי") { pickVoice(true) })
         inner.addView(btn("בחירת התיקייה של וואטסאפ רגיל") { pickVoice(false) })
         if (VoiceNotes.isOn(this)) inner.addView(btn("ביטול התמלול") { VoiceNotes.clear(this); buildSettings() })
-        inner.addView(h("שיחות מוקלטות"))
-        inner.addView(small(if (CallRecs.isOn(this)) "פעיל. תיקייה: ${CallRecs.folderName(this)}. שיחה שבחרת להקליט מקבלת סיכום מג'מיני ונכנסת לפנייה של אותו אדם."
-            else "רק שיחות שאתה בוחר להקליט באפליקציית הטלפון. בוחרים פעם אחת את תיקיית ההקלטות (בסמסונג בדרך כלל Recordings/Call)."))
-        inner.addView(btn(if (CallRecs.isOn(this)) "בחירת תיקייה אחרת" else "בחירת תיקיית הקלטות השיחות") { pickCallRecs() })
-        if (CallRecs.isOn(this)) inner.addView(btn("ביטול קריאת ההקלטות") { CallRecs.clear(this); buildSettings() })
 
         inner.addView(h("חלון לגיליון גוגל"))
         inner.addView(small("הפניות והמשימות נכתבות לגיליון בדרייב שלך כל כמה דקות. מי שיש לו גישה לגיליון, גם סוכן בינה מלאכותית, יכול לקרוא אותן ולבקש שינוי סטטוס, הערה או מחלקה בלשונית \"בקשות שינוי\". מהגיליון אי אפשר לשלוח הודעה לאף אחד."))
