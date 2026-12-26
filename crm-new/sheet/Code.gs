@@ -10,6 +10,10 @@
  * Every few minutes the app writes its tickets and manager tasks here, and takes the rows of
  * "בקשות שינוי" that were not handled yet. Nothing here can send a message to anyone.
  *
+ * Gmail directly: when the app asks, new mails in the Primary inbox since the last check are
+ * handed to the app in full (sender, subject, text), so it does not depend on the phone's
+ * notifications. Nothing is changed in Gmail.
+ *
  * The same Web app address, opened in a computer's browser with ?k=<connection code>, is the
  * tickets screen for the computer: the same tabs and statuses as the phone. A change made there
  * is written to "בקשות שינוי" and reaches the phone within minutes.
@@ -60,13 +64,15 @@ function doPost(e) {
     if (!code || body.code !== code) return out_({ ok: false, error: 'קוד חיבור שגוי' });
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var changes = takeRequests_(ss);
+    var g = { me: '', mails: [], error: '' };
+    if (body.gmail) { try { g = newMails_(); } catch (ge) { g.error = String(ge).slice(0, 200); } }
     if (body.tickets) write_(ss, 'פניות', TABS.tickets, body.tickets.map(function (t) {
       return [t.id, t.name, t.status, t.div, t.dep, t.urgent, t.summary, t.last, t.updated, t.phone, t.srcs, t.count];
     }));
     if (body.tasks) write_(ss, 'משימות מנהל', TABS.tasks, body.tasks.map(function (k) {
       return [k.id, k.text, k.prio, k.due, k.done, k.from, k.created];
     }));
-    return out_({ ok: true, changes: changes });
+    return out_({ ok: true, changes: changes, mails: g.mails, gmail: g.me, gmailError: g.error });
   } catch (err) {
     return out_({ ok: false, error: String(err) });
   } finally {
@@ -141,4 +147,51 @@ function screenChange(k, id, field, value) {
   var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('בקשות שינוי');
   sh.appendRow([new Date(), String(id).replace(/^([=+\-@])/, "'$1"), field, String(value).replace(/^([=+\-@])/, "'$1"), 'מסך המחשב', '']);
   return true;
+}
+
+/* ---------- Gmail, read directly ---------- */
+
+/** Gmail's own API, read only (scope gmail.readonly in appsscript.json). */
+function gmail_(path) {
+  var r = UrlFetchApp.fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + path, {
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error('Gmail ' + r.getResponseCode());
+  return JSON.parse(r.getContentText());
+}
+
+function text_(part) {
+  if (!part) return '';
+  if (part.mimeType === 'text/plain' && part.body && part.body.data)
+    return Utilities.newBlob(Utilities.base64DecodeWebSafe(part.body.data)).getDataAsString('UTF-8');
+  var out = '';
+  (part.parts || []).forEach(function (p) { if (!out) out = text_(p); });
+  return out;
+}
+
+/** New mails in the Primary inbox since the last check, and the account they come from.
+ *  The first check only marks the time, so mails already seen on the phone are not brought twice.
+ *  Nothing in Gmail is changed. */
+function newMails_() {
+  var props = PropertiesService.getScriptProperties();
+  var now = Math.floor(Date.now() / 1000);
+  var me = (gmail_('profile').emailAddress || '').toLowerCase();
+  var last = props.getProperty('LASTMAIL');
+  if (!last) { props.setProperty('LASTMAIL', String(now)); return { me: me, mails: [], error: '' }; }
+  var since = Number(last);
+  var list = gmail_('messages?maxResults=30&q=' + encodeURIComponent('in:inbox category:primary after:' + since));
+  var out = [];
+  (list.messages || []).forEach(function (x) {
+    var m = gmail_('messages/' + x.id + '?format=full');
+    var at = Math.floor(Number(m.internalDate) / 1000);
+    if (at <= since) return;
+    var h = {};
+    (m.payload.headers || []).forEach(function (y) { h[y.name.toLowerCase()] = y.value; });
+    var from = h['from'] || '';
+    var mail = (from.match(/<([^>]+)>/) || [null, from])[1].trim().toLowerCase();
+    if (mail === me) return;
+    var name = from.replace(/<[^>]+>/, '').replace(/"/g, '').trim() || mail;
+    out.push({ id: m.id, name: name, mail: mail, subject: h['subject'] || '', text: (text_(m.payload) || m.snippet || '').slice(0, 3000), at: at * 1000 });
+  });
+  props.setProperty('LASTMAIL', String(now));
+  return { me: me, mails: out, error: '' };
 }

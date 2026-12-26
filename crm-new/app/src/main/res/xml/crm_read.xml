@@ -7,4 +7,4 @@
     android:canPerformGestures="false"
     android:description="@string/read_info"
     android:notificationTimeout="200"
-    android:packageNames="com.whatsapp.w4b,com.whatsapp,com.microsoft.office.outlook" />
+    android:packageNames="com.whatsapp.w4b,com.whatsapp,com.microsoft.office.outlook,com.google.android.gm" />

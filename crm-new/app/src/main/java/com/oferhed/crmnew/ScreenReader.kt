@@ -46,7 +46,9 @@ class ScreenReader : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         when (val pkg = root.packageName?.toString()) {
             "com.whatsapp.w4b", "com.whatsapp" -> readChat(root, pkg)
-            "com.microsoft.office.outlook" -> readMail(root)
+            "com.microsoft.office.outlook" -> readMail(root, "אאוטלוק מהמסך")
+            // Gmail on the screen only while it is not read directly (then the script brings the mail)
+            Profile.GMAIL -> if (Profile.boxes(this).none { SheetSync.gmailLive(this, it) }) readMail(root, "ג'ימייל מהמסך")
         }
     }
 
@@ -108,7 +110,7 @@ class ScreenReader : AccessibilityService() {
 
     // ---------- Outlook ----------
 
-    private fun readMail(root: AccessibilityNodeInfo) {
+    private fun readMail(root: AccessibilityNodeInfo, from: String) {
         val shown = ArrayList<String>(); val web = ArrayList<String>()
         mailWalk(root, false, shown, web, intArrayOf(0))
         if (web.isEmpty()) return // no open mail on the screen (the inbox list has no mail body)
@@ -130,7 +132,7 @@ class ScreenReader : AccessibilityService() {
             val have = Fs.ticketTexts(app, idx.id) ?: return@Thread
             val text = "מייל: " + body.take(6000)
             if (Fs.flat(text) in have) return@Thread
-            val n = Fs.saveTo(app, idx.id, listOf(Fs.Shared(hit, text, System.currentTimeMillis())), "אאוטלוק מהמסך", "mail")
+            val n = Fs.saveTo(app, idx.id, listOf(Fs.Shared(hit, text, System.currentTimeMillis())), from, "mail")
             lastNote = if (n > 0) "נקרא מייל של $person" else "קריאת המייל לא נשמרה"
         }.start()
     }

@@ -45,6 +45,8 @@ class WaListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
+            // keeps the sheet (and Gmail read directly) in sync even when the app is closed
+            SheetSync.bg(applicationContext)
             val n = sbn.notification ?: return
             if (sbn.packageName in DIALERS) { call(sbn, n); return }
             if (sbn.packageName in MAIL) { mail(sbn, n); return }
@@ -103,7 +105,9 @@ class WaListener : NotificationListenerService() {
         if (sender.isEmpty() || COUNT_TITLE.containsMatchIn(sender) || sender in setOf("Gmail", "Outlook")) return
         val account = ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
         val app = applicationContext
-        Profile.boxFor(app, sbn.packageName, account) ?: return
+        val box = Profile.boxFor(app, sbn.packageName, account) ?: return
+        // Gmail read directly: the notice only says a mail came, the script brings it in full
+        if (SheetSync.gmailLive(app, box)) { SheetSync.bg(app, soon = true); return }
         val text = clean((ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty())
         if (text.isEmpty()) return
         val pkg = sbn.packageName

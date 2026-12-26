@@ -97,7 +97,8 @@ class WizardActivity : Activity() {
                 save.add { Profile.setMe(this, me.text.toString()); Profile.setOrg(this, org.text.toString()) }
             }
             1 -> {
-                title("מי המנהל", "הודעות ממנו בוואטסאפ או במייל נכנסות ל\"משימות מנהל\". אפשר לדלג ולהוסיף אחר כך.")
+                title("מי המנהל", "הודעות ממנו בוואטסאפ או במייל נכנסות ל\"משימות מנהל\". הכי קל: לבחור אותו מאנשי הקשר.")
+                page.addView(btn("בחירה מאנשי הקשר") { Boxes.chooseManager(this) })
                 val m = Profile.manager(this)
                 val n = edit("השם שלו כמו שהוא שמור בטלפון", m.name)
                 val p = edit("טלפון", m.phone, InputType.TYPE_CLASS_PHONE)
@@ -106,15 +107,17 @@ class WizardActivity : Activity() {
                 save.add { Profile.setManager(this, Profile.Manager(n.text.toString(), p.text.toString(), e.text.toString())) }
             }
             2 -> {
-                title("תיבות מייל", "כל תיבה שתוסיף כאן תיקרא מההתראות של אפליקציית המייל בטלפון. בלי תיבה, מיילים לא נקלטים.")
-                for (b in Profile.boxes(this)) page.addView(text(14f).apply { text = "✓ " + (b.name.ifBlank { b.address }) + " · " + (if (b.type == "gmail") "ג'ימייל" else "אאוטלוק") + " · " + b.kind })
-                var type = "gmail"; var kind = "עבודה"
-                page.addView(spin(listOf("ג'ימייל", "אאוטלוק")) { type = if (it == 0) "gmail" else "outlook" })
-                page.addView(spin(listOf("עבודה", "פרטי")) { kind = if (it == 0) "עבודה" else "פרטי" })
-                val name = edit("שם לתיבה", ""); val addr = edit("כתובת המייל", "", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-                page.addView(name); page.addView(addr)
+                title("תיבות מייל", "ג'ימייל: בוחרים את החשבון שכבר בטלפון, בלחיצה אחת. כשהחלון לגיליון מחובר המיילים נקראים ישירות, ואם לא, מההתראות בטלפון.")
+                for (b in Profile.boxes(this)) page.addView(text(14f).apply { text = "✓ " + Boxes.line(this@WizardActivity, b) })
+                page.addView(btn("חיבור ג'ימייל מהטלפון") { Boxes.chooseGmail(this) })
+                page.addView(text(13f, color = Style.T.muted).apply { text = "תיבה אחרת, למשל אאוטלוק, מוסיפים בהקלדה:"; setPadding(0, dp(12), 0, 0) })
+                var type = "outlook"
+                page.addView(spin(listOf("אאוטלוק", "ג'ימייל")) { type = if (it == 0) "outlook" else "gmail" })
+                val addr = edit("כתובת המייל", "", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+                page.addView(addr)
                 page.addView(btn("+ הוספת התיבה") {
-                    Profile.setBoxes(this, Profile.boxes(this) + Profile.Box(name.text.toString().trim(), type, addr.text.toString().trim(), kind)); draw()
+                    val a = addr.text.toString().trim()
+                    Boxes.askLabel(this, "", a) { label -> Profile.setBoxes(this, Profile.boxes(this) + Profile.Box("", type, a, label)); draw() }
                 })
             }
             3 -> {
@@ -181,12 +184,19 @@ class WizardActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults); draw()
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 37) Boxes.afterPermission(this)
+        draw()
     }
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == Boxes.PICK_GMAIL && resultCode == RESULT_OK) { Boxes.picked(this, data) { draw() }; return }
+        if (requestCode == Boxes.PICK_MANAGER && resultCode == RESULT_OK) {
+            if (Boxes.pickedManager(this, data?.data) != null) Toast.makeText(this, "המנהל נבחר", Toast.LENGTH_SHORT).show()
+            draw(); return
+        }
         if (requestCode == 33 && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
             Toast.makeText(this, if (VoiceNotes.add(this, uri)) "תמלול הודעות קוליות פעיל" else "זו לא תיקיית ההודעות הקוליות של וואטסאפ", Toast.LENGTH_LONG).show()

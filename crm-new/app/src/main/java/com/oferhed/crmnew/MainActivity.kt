@@ -757,11 +757,12 @@ class MainActivity : Activity() {
         val mn = edit("השם שלו כמו שהוא שמור בטלפון", m.name)
         val mp = edit("טלפון", m.phone, InputType.TYPE_CLASS_PHONE)
         val mm = edit("מייל", m.mail, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        inner.addView(btn("בחירה מאנשי הקשר") { Boxes.chooseManager(this) })
         inner.addView(mn); inner.addView(mp); inner.addView(mm)
         inner.addView(btn("שמירת המנהל") { Profile.setManager(this, Profile.Manager(mn.text.toString(), mp.text.toString(), mm.text.toString())); saved() })
 
         inner.addView(h("תיבות מייל"))
-        inner.addView(small("מייל חדש בתיבה שמופיעה כאן נקרא מההתראה בטלפון ועובר את אותו סינון של הוואטסאפ. חיבור ישיר לתיבה עוד לא זמין בגרסה הזאת."))
+        inner.addView(small("ג'ימייל נקרא ישירות כשהחלון לגיליון מחובר (\"מחובר\"). אם החיבור נופל, התיבה עוברת לבד לקריאה מההתראות ומהמסך (\"דרך התראות\"), בלי שצריך לעשות כלום. אאוטלוק נקרא מההתראות ומהמסך."))
         val boxes = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun drawBoxes() {
             boxes.removeAllViews()
@@ -770,18 +771,24 @@ class MainActivity : Activity() {
             list.forEachIndexed { i, b ->
                 val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
                 val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                c.addView(text(14f).apply { this.text = b.name.ifBlank { b.address.ifBlank { if (b.type == "gmail") "ג'ימייל" else "אאוטלוק" } } })
-                c.addView(text(12f, color = Style.T.muted).apply { this.text = (if (b.type == "gmail") "ג'ימייל" else "אאוטלוק") + " · ${b.kind}" + (if (b.address.isNotBlank()) " · ${b.address}" else "") })
+                c.addView(text(14f).apply { this.text = Boxes.title(b) })
+                c.addView(text(12f, color = Style.T.muted).apply { this.text = Boxes.sub(b) })
+                val live = SheetSync.gmailLive(this, b)
+                c.addView(text(12f, true, if (live) Style.T.ok else Style.T.muted).apply { this.text = Boxes.status(this@MainActivity, b) })
                 r.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
-                r.addView(text(12f, true, Style.T.muted).apply { this.text = "דרך התראות  " })
+                r.addView(btn("תווית") { Boxes.relabel(this, i) { drawBoxes() } })
                 r.addView(btn("הסרה") { Profile.setBoxes(this, Profile.boxes(this).filterIndexed { j, _ -> j != i }); drawBoxes() })
                 boxes.addView(r)
             }
+            if (list.any { it.type == "gmail" } && SheetSync.on(this) && list.none { SheetSync.gmailLive(this, it) } && SheetSync.gmailError(this).isNotBlank())
+                boxes.addView(small("החיבור הישיר לג'ימייל לא עובד כרגע, ולכן המיילים נקראים מההתראות."))
             Style.paint(boxes, resources.displayMetrics.density)
         }
+        redrawBoxes = { drawBoxes() }
         drawBoxes()
         inner.addView(boxes)
-        inner.addView(btn("+ תיבת מייל") { addBox { drawBoxes() } })
+        inner.addView(btn("חיבור ג'ימייל מהטלפון") { Boxes.chooseGmail(this) })
+        inner.addView(btn("+ תיבה אחרת (בהקלדה)") { addBox { drawBoxes() } })
 
         inner.addView(h("סגנון"))
         val styles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
@@ -899,21 +906,26 @@ class MainActivity : Activity() {
         Style.paint(famBox, resources.displayMetrics.density)
     }
 
+    private var redrawBoxes: () -> Unit = {}
+
     private fun addBox(done: () -> Unit) {
-        var type = "gmail"; var kind = "עבודה"
-        val name = edit("שם לתיבה, למשל: מייל עבודה", "")
+        var type = "outlook"
         val addr = edit("כתובת המייל (עוזר להבחין בין כמה תיבות)", "", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
         val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); layoutDirection = View.LAYOUT_DIRECTION_RTL }
-        f.addView(spin(listOf("ג'ימייל", "אאוטלוק"), 0) { type = if (it == 0) "gmail" else "outlook" })
-        f.addView(spin(listOf("עבודה", "פרטי"), 0) { kind = if (it == 0) "עבודה" else "פרטי" })
-        f.addView(name); f.addView(addr)
-        f.addView(small("המיילים נקראים מההתראות של אפליקציית המייל בטלפון, ולכן ההתראות שלה צריכות להיות פעילות."))
+        f.addView(spin(listOf("אאוטלוק", "ג'ימייל"), 0) { type = if (it == 0) "outlook" else "gmail" })
+        f.addView(addr)
+        f.addView(small("אאוטלוק נקרא מההתראות של אפליקציית המייל בטלפון ומהמסך, ולכן ההתראות שלה צריכות להיות פעילות."))
         AlertDialog.Builder(this, Style.dialogTheme()).setTitle("תיבת מייל").setView(f)
-            .setPositiveButton("הוספה") { _, _ ->
-                Profile.setBoxes(this, Profile.boxes(this) + Profile.Box(name.text.toString().trim(), type, addr.text.toString().trim(), kind))
-                done()
+            .setPositiveButton("המשך") { _, _ ->
+                val a = addr.text.toString().trim()
+                Boxes.askLabel(this, "", a) { label -> Profile.setBoxes(this, Profile.boxes(this) + Profile.Box("", type, a, label)); done() }
             }.setNegativeButton("ביטול", null).show()
         Style.paint(f, resources.displayMetrics.density)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 37) { Boxes.afterPermission(this); if (tab == "settings") buildSettings() }
     }
 
     private fun pickVoice(business: Boolean) {
@@ -926,6 +938,8 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
         when (requestCode) {
+            Boxes.PICK_GMAIL -> Boxes.picked(this, data) { redrawBoxes() }
+            Boxes.PICK_MANAGER -> { if (Boxes.pickedManager(this, data?.data) != null) { Toast.makeText(this, "המנהל נבחר ונשמר", Toast.LENGTH_SHORT).show(); if (tab == "settings") buildSettings() } }
             7 -> pickedDeptContact(data?.data ?: return)
             8 -> {
                 val uri = data?.data ?: return

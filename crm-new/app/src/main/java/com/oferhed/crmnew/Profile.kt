@@ -51,15 +51,25 @@ object Profile {
 
     // ---------- mailboxes ----------
 
-    /** type: gmail | outlook. kind: עבודה | פרטי. mode: notif (read from the phone's notifications) | direct. */
+    /** type: gmail | outlook. kind: the label the user chose (עבודה, פרטי, their own word, or empty).
+     *  mode: kept for older saves; whether Gmail is read directly is decided live by SheetSync.gmailLive. */
     data class Box(val name: String, val type: String, val address: String, val kind: String, val mode: String = "notif")
 
-    fun boxes(c: Context): List<Box> = try {
-        val a = JSONArray(p(c).getString("boxes", "[]"))
-        (0 until a.length()).map { a.getJSONObject(it) }.map {
-            Box(it.optString("name"), it.optString("type"), it.optString("address"), it.optString("kind"), it.optString("mode", "notif"))
+    fun boxes(c: Context): List<Box> {
+        val list = try {
+            val a = JSONArray(p(c).getString("boxes", "[]"))
+            (0 until a.length()).map { a.getJSONObject(it) }.map {
+                Box(it.optString("name"), it.optString("type"), it.optString("address"), it.optString("kind"), it.optString("mode", "notif"))
+            }
+        } catch (e: Exception) { emptyList() }
+        // up to version 17 the wizard put "עבודה" on a Gmail box by itself; the user now picks the label
+        if (!p(c).getBoolean("labels18", false)) {
+            p(c).edit().putBoolean("labels18", true).apply()
+            val fixed = list.map { if (it.type == "gmail" && it.kind == "עבודה" && it.name.isBlank()) it.copy(kind = "") else it }
+            if (fixed != list) { setBoxes(c, fixed); return fixed }
         }
-    } catch (e: Exception) { emptyList() }
+        return list
+    }
 
     fun setBoxes(c: Context, list: List<Box>) = p(c).edit().putString("boxes", JSONArray().apply {
         list.forEach { put(JSONObject().put("name", it.name).put("type", it.type).put("address", it.address).put("kind", it.kind).put("mode", it.mode)) }
