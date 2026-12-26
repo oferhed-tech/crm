@@ -128,12 +128,14 @@ class WizardActivity : Activity() {
                     catch (e: Exception) { Toast.makeText(this, "בחירת התיקייה לא נפתחה", Toast.LENGTH_SHORT).show() } }
             }
             4 -> {
-                title("בינה מלאכותית", "מפתח Gemini חינמי מ-Google AI Studio, ומפתח Claude אם יש לך. המפתחות נשמרים רק בטלפון.")
+                title("בינה מלאכותית", "מפתח Gemini חינמי מ-Google AI Studio, ואם יש לך גם מפתח Claude או GPT. המפתחות נשמרים רק בטלפון.")
                 val g = edit(if (Ai.geminiKey(this).isBlank()) "מפתח Gemini" else "יש מפתח Gemini שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
                 val c = edit(if (Ai.claudeKey(this).isBlank()) "מפתח Claude (לא חובה)" else "יש מפתח Claude שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-                page.addView(g); page.addView(c)
-                page.addView(text(12f, color = Style.T.muted).apply { text = "את החלוקה בין Gemini ל-Claude בוחרים בהגדרות." })
-                save.add { if (g.text.isNotBlank()) Ai.setGeminiKey(this, g.text.toString()); if (c.text.isNotBlank()) Ai.setClaudeKey(this, c.text.toString()) }
+                val x = edit(if (Ai.gptKey(this).isBlank()) "מפתח GPT (לא חובה)" else "יש מפתח GPT שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                page.addView(g); page.addView(c); page.addView(x)
+                page.addView(text(12f, color = Style.T.muted).apply { text = "את החלוקה ביניהם בוחרים בהגדרות." })
+                save.add { if (g.text.isNotBlank()) Ai.setGeminiKey(this, g.text.toString()); if (c.text.isNotBlank()) Ai.setClaudeKey(this, c.text.toString())
+                    if (x.text.isNotBlank()) Ai.setGptKey(this, x.text.toString()) }
             }
             5 -> {
                 title("חלון לגיליון גוגל (רשות)", "הפניות נכתבות גם לגיליון בדרייב שלך, וכל מי שיש לו גישה אליו יכול לקרוא ולבקש שינויים. אפשר לדלג ולהגדיר אחר כך.")

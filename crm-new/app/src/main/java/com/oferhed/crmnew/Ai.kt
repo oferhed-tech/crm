@@ -14,13 +14,20 @@ object Ai {
     fun setGeminiKey(c: Context, k: String) = prefs(c).edit().putString("gemini", k.trim()).apply()
     fun claudeKey(c: Context): String = prefs(c).getString("claude", "") ?: ""
     fun setClaudeKey(c: Context, k: String) = prefs(c).edit().putString("claude", k.trim()).apply()
-    fun anyKey(c: Context) = geminiKey(c).isNotBlank() || claudeKey(c).isNotBlank()
+    fun gptKey(c: Context): String = prefs(c).getString("gpt", "") ?: ""
+    fun setGptKey(c: Context, k: String) = prefs(c).edit().putString("gpt", k.trim()).apply()
+    /** The GPT model to use; the user can change it in Settings. */
+    fun gptModel(c: Context): String = (prefs(c).getString("gptModel", "") ?: "").ifBlank { "gpt-4o-mini" }
+    fun setGptModel(c: Context, m: String) = prefs(c).edit().putString("gptModel", m.trim()).apply()
+    fun anyKey(c: Context) = geminiKey(c).isNotBlank() || claudeKey(c).isNotBlank() || gptKey(c).isNotBlank()
+    private fun has(c: Context, p: String) = when (p) { "claude" -> claudeKey(c).isNotBlank(); "gpt" -> gptKey(c).isNotBlank(); else -> geminiKey(c).isNotBlank() }
+    val PROVIDERS = listOf("gemini" to "Gemini", "claude" to "Claude", "gpt" to "GPT")
 
     /** The jobs the AI does; each can go to Gemini or to Claude. Writing out voice messages is Gemini only. */
     val JOBS = listOf("filter" to "סינון: האם זו פנייה", "classify" to "סיווג למחלקה וסיכום", "draft" to "טיוטות תשובה והעברה",
         "task" to "עדיפות למשימות מנהל", "voice" to "פקודות קוליות")
 
-    /** gemini | claude | split (each job by its own choice). */
+    /** gemini | claude | gpt | split (each job by its own choice). */
     fun mode(c: Context): String = prefs(c).getString("mode", "gemini") ?: "gemini"
     fun setMode(c: Context, m: String) = prefs(c).edit().putString("mode", m).apply()
     fun jobProvider(c: Context, job: String): String = prefs(c).getString("job_$job", "gemini") ?: "gemini"
@@ -28,13 +35,13 @@ object Ai {
 
     /** Who does this job now, given the keys that exist. */
     fun providerFor(c: Context, job: String): String {
-        val want = when (mode(c)) { "claude" -> "claude"; "split" -> jobProvider(c, job); else -> "gemini" }
-        return when {
-            want == "claude" && claudeKey(c).isNotBlank() -> "claude"
-            geminiKey(c).isNotBlank() -> "gemini"
-            claudeKey(c).isNotBlank() -> "claude"
-            else -> "gemini"
-        }
+        val want = when (val m = mode(c)) { "split" -> jobProvider(c, job); else -> m }
+        if (has(c, want)) return want
+        return listOf("gemini", "claude", "gpt").firstOrNull { has(c, it) } ?: "gemini"
+    }
+
+    private fun askWith(c: Context, p: String, system: String, user: String, ms: Long) = when (p) {
+        "claude" -> askClaude(c, system, user, ms); "gpt" -> askGpt(c, system, user, ms); else -> askGemini(c, system, user, ms)
     }
     @Volatile var lastError: String = ""
     @Volatile var lastTrail: String = ""
@@ -93,11 +100,65 @@ object Ai {
     /** One JSON answer for a job, from the provider the user chose; the other one steps in when it is busy. */
     fun ask(c: Context, system: String, user: String, totalMs: Long = 45_000, job: String = "filter"): Res {
         val first = providerFor(c, job)
-        val r = if (first == "claude") askClaude(c, system, user, totalMs) else askGemini(c, system, user, totalMs)
+        val r = askWith(c, first, system, user, totalMs)
         if (r !is Res.Busy) return r
-        return if (first == "claude" && geminiKey(c).isNotBlank()) askGemini(c, system, user, totalMs / 2)
-               else if (first == "gemini" && claudeKey(c).isNotBlank()) askClaude(c, system, user, totalMs / 2)
-               else r
+        val other = listOf("gemini", "claude", "gpt").firstOrNull { it != first && has(c, it) } ?: return r
+        return askWith(c, other, system, user, totalMs / 2)
+    }
+
+    /** GPT (OpenAI), on the user's own key. The same masked text as the others get. */
+    fun askGpt(c: Context, system: String, user: String, totalMs: Long = 45_000): Res {
+        val key = gptKey(c)
+        if (key.isBlank()) return Res.Bad("אין מפתח GPT")
+        return try {
+            val body = JSONObject().put("model", gptModel(c))
+                .put("response_format", JSONObject().put("type", "json_object"))
+                .put("messages", JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", system + "\nענה ב-JSON בלבד."))
+                    .put(JSONObject().put("role", "user").put("content", user)))
+            val conn = java.net.URL("https://api.openai.com/v1/chat/completions").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"; conn.doOutput = true
+            conn.connectTimeout = 10_000; conn.readTimeout = totalMs.toInt().coerceAtLeast(15_000)
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("Authorization", "Bearer $key")
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            conn.disconnect()
+            if (code == 429 || code >= 500) { lastError = "GPT עמוס כרגע או שהמכסה נגמרה"; return Res.Busy }
+            if (code !in 200..299) {
+                val msg = try { JSONObject(text).getJSONObject("error").optString("message") } catch (e: Exception) { "" }
+                lastTrail = "GPT: $code ${msg.take(80)}"; lastError = "GPT קוד $code"
+                return Res.Bad(if (code == 401 || code == 403) "המפתח של GPT לא התקבל (קוד $code)" else "GPT קוד $code: ${msg.take(60)}")
+            }
+            val out = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+            lastTrail = "GPT: ✓"; lastError = ""
+            Res.Ok(JSONObject(out.substring(out.indexOf('{'), out.lastIndexOf('}') + 1)))
+        } catch (e: java.net.SocketTimeoutException) { lastError = "GPT לא ענה בזמן"; Res.Busy
+        } catch (e: Exception) { lastError = "GPT: " + (e.message ?: "").take(60); Res.Busy }
+    }
+
+    /** Writes out a voice message with OpenAI, when there is a GPT key and Gemini could not. */
+    private fun transcribeGpt(c: Context, audio: ByteArray): String? {
+        val key = gptKey(c)
+        if (key.isBlank()) return null
+        return try {
+            val b = "----crm" + System.nanoTime()
+            val out = java.io.ByteArrayOutputStream()
+            fun w(s: String) = out.write(s.toByteArray(Charsets.UTF_8))
+            w("--$b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n")
+            w("--$b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"voice.ogg\"\r\nContent-Type: audio/ogg\r\n\r\n")
+            out.write(audio); w("\r\n--$b--\r\n")
+            val conn = java.net.URL("https://api.openai.com/v1/audio/transcriptions").openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = "POST"; conn.doOutput = true; conn.connectTimeout = 10_000; conn.readTimeout = 60_000
+            conn.setRequestProperty("Authorization", "Bearer $key")
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$b")
+            conn.outputStream.use { it.write(out.toByteArray()) }
+            val code = conn.responseCode
+            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            conn.disconnect()
+            if (code in 200..299) JSONObject(text).optString("text").trim().take(4000).ifBlank { null } else null
+        } catch (e: Exception) { null }
     }
 
     /** Claude, on the user's own key. The same masked text as Gemini gets. */
@@ -139,8 +200,17 @@ object Ai {
         } catch (e: Exception) { lastError = "Claude: " + (e.message ?: "").take(60); Res.Busy }
     }
 
-    /** Writes out a voice message (Gemini only: it takes audio). Null when it can't now. */
+    /** Writes out a voice message (Gemini, or GPT if chosen; Claude does not take audio). Null when it can't now. */
     fun transcribe(c: Context, audio: ByteArray, mime: String): String? {
+        if (transcriber(c) == "gpt") return transcribeGpt(c, audio) ?: transcribeGemini(c, audio, mime)
+        return transcribeGemini(c, audio, mime) ?: transcribeGpt(c, audio)
+    }
+
+    /** gemini (default) | gpt: who writes out voice messages. */
+    fun transcriber(c: Context): String = prefs(c).getString("transcriber", "gemini") ?: "gemini"
+    fun setTranscriber(c: Context, p: String) = prefs(c).edit().putString("transcriber", p).apply()
+
+    private fun transcribeGemini(c: Context, audio: ByteArray, mime: String): String? {
         val key = geminiKey(c)
         if (key.isBlank()) return null
         for (model in models(key).take(3)) {

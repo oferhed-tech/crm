@@ -800,17 +800,21 @@ class MainActivity : Activity() {
         inner.addView(small("המפתחות נשמרים רק בטלפון. לפני כל שליחה מוסתרים ת\"ז, טלפונים, מיילים וכתובות, ושם התושב לא נשלח."))
         val gk = edit(if (Ai.geminiKey(this).isBlank()) "מפתח Gemini" else "יש מפתח Gemini שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val ck = edit(if (Ai.claudeKey(this).isBlank()) "מפתח Claude (לא חובה)" else "יש מפתח Claude שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        inner.addView(gk); inner.addView(ck)
+        val xk = edit(if (Ai.gptKey(this).isBlank()) "מפתח GPT של OpenAI (לא חובה)" else "יש מפתח GPT שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val xm = edit("דגם GPT (ברירת מחדל: gpt-4o-mini)", if (Ai.gptKey(this).isBlank()) "" else Ai.gptModel(this))
+        inner.addView(gk); inner.addView(ck); inner.addView(xk); inner.addView(xm)
         val keyStatus = text(13f).apply { setPadding(0, dp(4), 0, dp(4)) }
         inner.addView(btn("שמירה ובדיקה") {
             if (gk.text.isNotBlank()) Ai.setGeminiKey(this, gk.text.toString())
             if (ck.text.isNotBlank()) Ai.setClaudeKey(this, ck.text.toString())
-            gk.setText(""); ck.setText("")
+            if (xk.text.isNotBlank()) Ai.setGptKey(this, xk.text.toString())
+            Ai.setGptModel(this, xm.text.toString())
+            gk.setText(""); ck.setText(""); xk.setText("")
             keyStatus.text = "בודק..."
             Thread { val r = Ai.test(this); ui.post { keyStatus.text = r } }.start()
         })
         inner.addView(keyStatus)
-        val modes = listOf("gemini" to "רק Gemini", "claude" to "רק Claude", "split" to "שניהם, לפי עבודה")
+        val modes = listOf("gemini" to "רק Gemini", "claude" to "רק Claude", "gpt" to "רק GPT", "split" to "חלוקה לפי עבודה")
         val jobsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun drawJobs() {
             jobsBox.removeAllViews()
@@ -818,18 +822,20 @@ class MainActivity : Activity() {
             for ((job, label) in Ai.JOBS) {
                 val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                 r.addView(text(13f).apply { this.text = label }, LinearLayout.LayoutParams(0, -2, 1f))
-                r.addView(spin(listOf("Gemini", "Claude"), if (Ai.jobProvider(this, job) == "claude") 1 else 0) { Ai.setJobProvider(this, job, if (it == 1) "claude" else "gemini") })
+                r.addView(spin(Ai.PROVIDERS.map { it.second }, Ai.PROVIDERS.indexOfFirst { it.first == Ai.jobProvider(this, job) }.coerceAtLeast(0)) { Ai.setJobProvider(this, job, Ai.PROVIDERS[it].first) })
                 jobsBox.addView(r)
             }
-            jobsBox.addView(small("תמלול הודעות קוליות תמיד ב-Gemini, כי Claude לא מקבל הקלטות. אם אחד עמוס, השני נכנס במקומו."))
+            jobsBox.addView(small("אם אחד עמוס, אחר שיש לו מפתח נכנס במקומו."))
         }
         inner.addView(spin(modes.map { it.second }, modes.indexOfFirst { it.first == Ai.mode(this) }.coerceAtLeast(0)) { Ai.setMode(this, modes[it].first); drawJobs() })
         inner.addView(jobsBox)
         drawJobs()
+        inner.addView(text(13f).apply { this.text = "מי מתמלל הודעות קוליות (Claude לא מקבל הקלטות)"; setPadding(0, dp(8), 0, 0) })
+        inner.addView(spin(listOf("Gemini", "GPT"), if (Ai.transcriber(this) == "gpt") 1 else 0) { Ai.setTranscriber(this, if (it == 1) "gpt" else "gemini") })
 
         inner.addView(h("תמלול הודעות קוליות"))
         inner.addView(small(if (VoiceNotes.isOn(this)) "פעיל. תיקייה: ${VoiceNotes.folderNames(this)}. הודעה קולית מתושב נכתבת במילים ועוברת את הסינון."
-            else "בוחרים פעם אחת את תיקיית ההודעות הקוליות של וואטסאפ. האפליקציה קוראת רק אותה, לא את שאר הטלפון. התמלול ב-Gemini."))
+            else "בוחרים פעם אחת את תיקיית ההודעות הקוליות של וואטסאפ. האפליקציה קוראת רק אותה, לא את שאר הטלפון."))
         inner.addView(btn(if (VoiceNotes.isOn(this)) "הוספת תיקייה נוספת" else "בחירת התיקייה של וואטסאפ עסקי") { pickVoice(true) })
         inner.addView(btn("בחירת התיקייה של וואטסאפ רגיל") { pickVoice(false) })
         if (VoiceNotes.isOn(this)) inner.addView(btn("ביטול התמלול") { VoiceNotes.clear(this); buildSettings() })
