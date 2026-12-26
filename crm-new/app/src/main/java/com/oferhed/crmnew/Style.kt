@@ -10,7 +10,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.Switch
 
-/** The styles: navy and gold (the default), black-white minimal, dark, warm. Chosen in Settings. */
+/** The three styles from the mockup: black-white minimal, dark, warm. Chosen in Settings. */
 object Style {
     data class Pal(
         val name: String, val dark: Boolean,
@@ -31,29 +31,16 @@ object Style {
         0xFFF5EFE3.toInt(), 0xFFFFFCF6.toInt(), 0xFFE6DCCB.toInt(), 0xFF2A2420.toInt(), 0xFF5A4B3A.toInt(), 0xFF7A6E60.toInt(),
         0xFF0F5E63.toInt(), 0xFFFFFFFF.toInt(), 0xFFEFE6D6.toInt(), 0xFFDCEBE8.toInt(),
         0xFF2F6B3A.toInt(), 0xFF8A5A00.toInt(), 0xFF9C3F22.toInt(), true)
-    val NAVY = Pal("כחול וזהב", true,
-        0xFF0E1A2B.toInt(), 0xFF152539.toInt(), 0xFF243752.toInt(), 0xFFF4EFE3.toInt(), 0xFFDCD4C2.toInt(), 0xFF97A3B4.toInt(),
-        0xFFD4AF37.toInt(), 0xFF0E1A2B.toInt(), 0xFF1D3150.toInt(), 0xFF263C5C.toInt(),
-        0xFF8FC79A.toInt(), 0xFFE6C068.toInt(), 0xFFF0A08A.toInt(), true)
-    val ALL = listOf("navy" to NAVY, "light" to LIGHT, "dark" to DARK, "warm" to WARM)
-
-    /** The gold of the "דחוף" tag, the same in every style. */
-    const val GOLD = 0xFFD4AF37.toInt()
-    const val ON_GOLD = 0xFF1A1405.toInt()
+    val ALL = listOf("light" to LIGHT, "dark" to DARK, "warm" to WARM)
 
     lateinit var T: Pal
 
-    fun key(c: Context): String {
-        val p = c.getSharedPreferences("crmnew", Context.MODE_PRIVATE)
-        // version 23: navy and gold becomes the style once; the others stay in Settings
-        if (!p.getBoolean("navy23", false)) { p.edit().putBoolean("navy23", true).putString("style", "navy").apply() }
-        return p.getString("style", "navy") ?: "navy"
-    }
+    fun key(c: Context) = c.getSharedPreferences("crmnew", Context.MODE_PRIVATE).getString("style", "light") ?: "light"
     fun set(c: Context, k: String) = c.getSharedPreferences("crmnew", Context.MODE_PRIVATE).edit().putString("style", k).apply()
 
     /** Call before super.onCreate in every screen. */
     fun apply(a: Activity, dialog: Boolean = false) {
-        T = ALL.firstOrNull { it.first == key(a) }?.second ?: NAVY
+        T = ALL.firstOrNull { it.first == key(a) }?.second ?: LIGHT
         a.setTheme(when {
             dialog && T.dark -> android.R.style.Theme_Material_Dialog_NoActionBar
             dialog -> android.R.style.Theme_Material_Light_Dialog_NoActionBar
