@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html dir="rtl" lang="he">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+:root{--bg:#fafaf8;--card:#fff;--line:#e6e6e1;--ink:#111;--sub:#3a3a36;--mute:#6b6b66;--acc:#111;--on:#fff;--red:#a33a24;--soft:#f2f2ee}
+@media(prefers-color-scheme:dark){:root{--bg:#0e1014;--card:#171a21;--line:#262a33;--ink:#f2efe8;--sub:#d8d4ca;--mute:#9a9890;--acc:#c9a45c;--on:#14110a;--red:#f0b48a;--soft:#22262f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Arial,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:end;justify-content:space-between;padding:18px 22px 8px;max-width:1200px;margin:0 auto}
+h1{margin:0;font-size:28px}
+small{color:var(--mute)}
+main{max-width:1200px;margin:0 auto;padding:0 22px 40px}
+.top{display:flex;gap:8px;margin:8px 0}
+.top button,.st button{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:7px 14px;cursor:pointer;font:inherit}
+.top button.on,.st button.on{background:var(--acc);color:var(--on);border-color:var(--acc);font-weight:bold}
+input[type=search]{width:100%;font:inherit;padding:10px 14px;border-radius:12px;border:1px solid var(--line);background:var(--soft);color:var(--ink);margin:6px 0}
+.st{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.row{display:flex;align-items:center;gap:8px}
+.name{font-weight:bold;font-size:16px;flex:1}
+.badge{font-size:12px;background:var(--soft);border-radius:999px;padding:2px 9px}
+.urg{background:var(--red);color:#fff}
+.sum{color:var(--sub);margin:4px 0 6px}
+.meta{font-size:12px;color:var(--mute)}
+.acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.acts select,.acts button,.acts input{font:inherit;font-size:13px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:4px 8px}
+.note{background:var(--soft);border-radius:10px;padding:8px 12px;margin:8px 0;font-size:13px}
+.empty{color:var(--mute);padding:30px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>המוקד שלי</h1><small>כל הפניות במקום אחד · מסך המחשב</small></div>
+  <small id="when"></small>
+</header>
+<main>
+  <div class="top"><button id="tT" class="on">פניות</button><button id="tK">משימות מנהל</button></div>
+  <div id="pend" class="note" hidden></div>
+  <div id="ticketsView">
+    <input type="search" id="q" placeholder="חיפוש לפי שם, טלפון או נושא">
+    <div class="st" id="st"></div>
+    <div class="grid" id="list"></div>
+  </div>
+  <div id="tasksView" hidden>
+    <div class="acts"><input id="nt" placeholder="משימה חדשה" style="flex:1"><button id="addT">הוספה</button></div>
+    <div class="grid" id="tasks" style="margin-top:10px"></div>
+  </div>
+  <p class="note">שינוי שעושים כאן עובר לטלפון בסנכרון הבא, תוך כמה דקות. מכאן אי אפשר לשלוח הודעה לאף אחד.</p>
+</main>
+<script>
+var K = <?= JSON.stringify(k) ?>;
+var STATUSES = ['חדשה','בטיפול','אצל מחלקה','מחכה לתושב','סגורה'];
+var TABS = ['חדשות','בטיפול','אצל מחלקה','מחכה לתושב','סגורות'];
+var D = {tickets:[],tasks:[]}, cur = 0, q = '';
+function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function load(){google.script.run.withSuccessHandler(function(d){D=d;draw()}).withFailureHandler(function(e){document.getElementById('list').innerHTML='<div class="empty">'+esc(e.message)+'</div>'}).screenData(K)}
+function change(id,field,value,btn){if(btn)btn.disabled=true;google.script.run.withSuccessHandler(function(){D.pending++;draw()}).screenChange(K,id,field,value)}
+function draw(){
+  document.getElementById('when').textContent='עודכן '+D.when;
+  var p=document.getElementById('pend');p.hidden=!D.pending;p.textContent=D.pending+' שינויים מחכים לטלפון';
+  var st=document.getElementById('st');st.innerHTML=TABS.map(function(t,i){var n=D.tickets.filter(function(r){return r[2]===STATUSES[i]}).length;return '<button data-i="'+i+'" class="'+(i===cur?'on':'')+'">'+t+' '+n+'</button>'}).join('');
+  st.querySelectorAll('button').forEach(function(b){b.onclick=function(){cur=+b.dataset.i;draw()}});
+  var L=D.tickets.filter(function(r){return r[2]===STATUSES[cur]&&(!q||r.join(' ').indexOf(q)>=0)});
+  L.sort(function(a,b){return (b[5]==='כן')-(a[5]==='כן')||String(a[8]).localeCompare(String(b[8]))});
+  document.getElementById('list').innerHTML=L.length?L.map(function(r){
+    return '<div class="card"><div class="row"><span class="name">'+esc(r[1])+'</span>'+(r[5]==='כן'?'<span class="badge urg">דחוף</span>':'')+'<span class="meta">'+esc(r[8])+'</span></div>'+
+      '<div class="sum">'+esc(r[6]||r[7])+'</div><div class="row"><span class="badge">'+esc(r[3]||'בלי מחלקה')+(r[4]?' · '+esc(r[4]):'')+'</span><span class="meta">'+esc(r[10])+(r[9]?' · '+esc(r[9]):'')+'</span></div>'+
+      '<div class="acts"><select data-id="'+esc(r[0])+'" class="s">'+STATUSES.map(function(s){return '<option'+(s===r[2]?' selected':'')+'>'+s+'</option>'}).join('')+'</select>'+
+      '<input data-id="'+esc(r[0])+'" class="n" placeholder="הערה"><button class="nb">הוספת הערה</button></div></div>'}).join(''):'<div class="empty">אין כאן פניות כרגע</div>';
+  document.querySelectorAll('select.s').forEach(function(s){s.onchange=function(){change(s.dataset.id,'סטטוס',s.value,s)}});
+  document.querySelectorAll('.nb').forEach(function(b){b.onclick=function(){var i=b.previousElementSibling;if(i.value.trim())change(i.dataset.id,'הערה',i.value.trim(),b)}});
+  var T=D.tasks.slice().sort(function(a,b){return (a[4]==='כן')-(b[4]==='כן')||(b[2]==='דחוף')-(a[2]==='דחוף')});
+  document.getElementById('tasks').innerHTML=T.length?T.map(function(r){
+    return '<div class="card" style="opacity:'+(r[4]==='כן'?.55:1)+'"><div class="row"><span class="name">'+esc(r[1])+'</span><span class="badge'+(r[2]==='דחוף'?' urg':'')+'">'+esc(r[2])+'</span></div>'+
+      '<div class="meta">'+(r[3]?'יעד: '+esc(r[3])+' · ':'')+esc(r[5])+' · '+esc(r[6])+'</div>'+
+      '<div class="acts"><button data-id="'+esc(r[0])+'" data-v="'+(r[4]==='כן'?'לא':'כן')+'" class="d">'+(r[4]==='כן'?'להחזיר לפתוחות':'סימון כבוצעה')+'</button></div></div>'}).join(''):'<div class="empty">אין משימות</div>';
+  document.querySelectorAll('.d').forEach(function(b){b.onclick=function(){change(b.dataset.id,'בוצעה',b.dataset.v,b)}});
+}
+document.getElementById('q').oninput=function(e){q=e.target.value.trim();draw()};
+document.getElementById('tT').onclick=function(){this.className='on';document.getElementById('tK').className='';document.getElementById('ticketsView').hidden=false;document.getElementById('tasksView').hidden=true};
+document.getElementById('tK').onclick=function(){this.className='on';document.getElementById('tT').className='';document.getElementById('ticketsView').hidden=true;document.getElementById('tasksView').hidden=false};
+document.getElementById('addT').onclick=function(){var v=document.getElementById('nt').value.trim();if(v){change('', 'משימה חדשה', v);document.getElementById('nt').value=''}};
+load();setInterval(load,60000);
+</script>
+</body>
+</html>

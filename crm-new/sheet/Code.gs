@@ -9,6 +9,10 @@
  *
  * Every few minutes the app writes its tickets and manager tasks here, and takes the rows of
  * "בקשות שינוי" that were not handled yet. Nothing here can send a message to anyone.
+ *
+ * The same Web app address, opened in a computer's browser with ?k=<connection code>, is the
+ * tickets screen for the computer: the same tabs and statuses as the phone. A change made there
+ * is written to "בקשות שינוי" and reaches the phone within minutes.
  */
 
 var TABS = {
@@ -93,4 +97,48 @@ function takeRequests_(ss) {
     sh.getRange(i + 2, 6).setValue('הועבר לאפליקציה ' + stamp);
   }
   return out;
+}
+
+/* ---------- the screen for the computer ---------- */
+
+function doGet(e) {
+  var code = PropertiesService.getScriptProperties().getProperty('CODE');
+  var k = (e && e.parameter && e.parameter.k) || '';
+  if (!code || k !== code) {
+    return HtmlService.createHtmlOutput('<div dir="rtl" style="font-family:Arial;padding:30px">צריך לפתוח את הכתובת עם קוד החיבור בסופה (?k=...). הקוד נמצא בלשונית "חיבור" בגיליון.</div>')
+      .setTitle('המוקד שלי');
+  }
+  var t = HtmlService.createTemplateFromFile('Screen');
+  t.k = k;
+  return t.evaluate().setTitle('המוקד שלי').addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
+}
+
+function check_(k) {
+  var code = PropertiesService.getScriptProperties().getProperty('CODE');
+  if (!code || k !== code) throw new Error('קוד חיבור שגוי');
+}
+
+/** Tickets and tasks as the phone last wrote them. */
+function screenData(k) {
+  check_(k);
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  function rows(name, n) {
+    var sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) return [];
+    return sh.getRange(2, 1, sh.getLastRow() - 1, n).getDisplayValues();
+  }
+  var pending = rows('בקשות שינוי', 6).filter(function (r) { return String(r[5]).trim() === ''; }).length;
+  return { tickets: rows('פניות', TABS.tickets.length), tasks: rows('משימות מנהל', TABS.tasks.length), pending: pending,
+           when: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'HH:mm') };
+}
+
+/** A change from the computer screen: a row in "בקשות שינוי", taken by the phone on its next sync. */
+function screenChange(k, id, field, value) {
+  check_(k);
+  var allowed = ['סטטוס', 'אגף', 'מחלקה', 'הערה', 'דחוף', 'טלפון', 'בוצעה', 'עדיפות', 'יעד', 'משימה חדשה'];
+  if (allowed.indexOf(field) < 0) throw new Error('שדה לא מוכר');
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('בקשות שינוי');
+  sh.appendRow([new Date(), String(id).replace(/^([=+\-@])/, "'$1"), field, String(value).replace(/^([=+\-@])/, "'$1"), 'מסך המחשב', '']);
+  return true;
 }
