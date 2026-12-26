@@ -38,7 +38,9 @@ object Tasks {
 
 /** The app's own notifications: urgent manager tasks and reminders. */
 object Notify {
-    private const val CH = "crm_main"
+    const val CH = "crm_main"
+
+    fun channelFor(c: Context) = channel(c)
 
     private fun channel(c: Context) {
         if (Build.VERSION.SDK_INT < 26) return

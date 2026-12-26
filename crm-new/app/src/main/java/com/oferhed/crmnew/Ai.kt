@@ -329,6 +329,89 @@ object Ai {
         }
     }
 
+    // ---------- "מה לעשות": next steps for a ticket ----------
+
+    /** Two or three short next steps for the user, from the conversation. Empty when no AI answers. */
+    fun nextSteps(c: Context, name: String, summary: String, texts: List<String>): List<String> {
+        if (!anyKey(c)) return emptyList()
+        val system = who(c) + """
+אתה עוזר למשתמש לטפל בפנייה של תושב. קרא את ההתכתבות והצע 2 או 3 פעולות המשך קצרות ומעשיות שהמשתמש יעשה בעצמו.
+כל פעולה: משפט קצר שמתחיל בפועל, עד 8 מילים, עם שם האדם או המחלקה אם ידוע. למשל: "לדבר עם משה כהן", "להעביר למחלקת חינוך את הבקשה".
+אל תמציא פרטים שלא מופיעים. ענה ב-JSON בלבד: {"steps":["...","..."]}"""
+        val user = "התושב: " + Filter.mask(name) + "\nסיכום: " + Filter.mask(summary).take(400) +
+            "\nההודעות האחרונות:\n" + texts.takeLast(12).joinToString("\n") { "- " + Filter.mask(it).take(600) }
+        return when (val r = ask(c, system, user, 40_000, "classify")) {
+            is Res.Ok -> r.j.optJSONArray("steps")?.let { a -> (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() }.take(3) } ?: emptyList()
+            else -> emptyList()
+        }
+    }
+
+    // ---------- meeting protocol from a recording (Gemini) ----------
+
+    private fun geminiPost(url: String, key: String, body: ByteArray, type: String, headers: Map<String, String> = emptyMap(), readMs: Int = 300_000): Pair<Int, String> {
+        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        conn.requestMethod = "POST"; conn.doOutput = true; conn.connectTimeout = 15_000; conn.readTimeout = readMs
+        conn.setRequestProperty("Content-Type", type); conn.setRequestProperty("x-goog-api-key", key)
+        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+        conn.setFixedLengthStreamingMode(body.size)
+        conn.outputStream.use { it.write(body) }
+        val code = conn.responseCode
+        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+        val up = conn.getHeaderField("x-goog-upload-url") ?: ""
+        conn.disconnect()
+        return code to (if (up.isNotEmpty()) up else text)
+    }
+
+    /** Uploads a big recording to Gemini's file store; returns its uri, or null. */
+    private fun uploadToGemini(key: String, audio: java.io.File, mime: String): String? = try {
+        val start = geminiPost("https://generativelanguage.googleapis.com/upload/v1beta/files", key,
+            JSONObject().put("file", JSONObject().put("display_name", "meeting")).toString().toByteArray(), "application/json",
+            mapOf("X-Goog-Upload-Protocol" to "resumable", "X-Goog-Upload-Command" to "start",
+                "X-Goog-Upload-Header-Content-Length" to audio.length().toString(), "X-Goog-Upload-Header-Content-Type" to mime), 60_000)
+        if (start.first !in 200..299 || !start.second.startsWith("http")) null else {
+            val done = geminiPost(start.second, key, audio.readBytes(), mime,
+                mapOf("X-Goog-Upload-Command" to "upload, finalize", "X-Goog-Upload-Offset" to "0"))
+            val file = JSONObject(done.second).getJSONObject("file")
+            var state = file.optString("state"); val name = file.optString("name"); val uri = file.optString("uri")
+            var tries = 0
+            while (state == "PROCESSING" && tries < 60) {
+                Thread.sleep(5_000); tries++
+                val conn = java.net.URL("https://generativelanguage.googleapis.com/v1beta/$name").openConnection() as java.net.HttpURLConnection
+                conn.setRequestProperty("x-goog-api-key", key); conn.connectTimeout = 15_000; conn.readTimeout = 30_000
+                state = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optString("state"); conn.disconnect()
+            }
+            if (state == "ACTIVE" || state.isEmpty()) uri else null
+        }
+    } catch (e: Exception) { null }
+
+    /** A protocol (in Hebrew) of a recorded meeting. Null when Gemini can't make one now. */
+    fun protocol(c: Context, audio: java.io.File, mime: String, title: String, whenText: String): String? {
+        val key = geminiKey(c)
+        if (key.isBlank() || !audio.exists() || audio.length() < 1000) return null
+        val prompt = """זו הקלטה של פגישה בשם "$title" ($whenText). כתוב פרוטוקול מסודר בעברית, בטקסט רגיל בלי סימני Markdown:
+משתתפים (רק מי שנאמר שמו בהקלטה)
+נושאים שעלו, בקצרה
+החלטות
+משימות להמשך: מה, מי אחראי, עד מתי (אם נאמר)
+אל תמציא פרטים שלא נאמרו. אם אין דיבור בהקלטה, כתוב רק: (אין דיבור בהקלטה)"""
+        val part = if (audio.length() < 14_000_000) JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
+                .put("data", android.util.Base64.encodeToString(audio.readBytes(), android.util.Base64.NO_WRAP)))
+            else JSONObject().put("fileData", JSONObject().put("mimeType", mime).put("fileUri", uploadToGemini(key, audio, mime) ?: return null))
+        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
+                .put(JSONObject().put("text", prompt)).put(part))))
+            .put("generationConfig", JSONObject().put("temperature", 0.2)).toString().toByteArray(Charsets.UTF_8)
+        for (model in models(key).take(3)) {
+            try {
+                val r = geminiPost("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent", key, body, "application/json; charset=utf-8")
+                if (r.first !in 200..299) continue
+                val parts = JSONObject(r.second).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                val t = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }.trim()
+                if (t.isNotEmpty()) return t
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
     // ---------- department, summary, urgency ----------
 
     data class Enrich(val div: String, val dep: String, val summary: String, val urgent: Boolean, val solved: Boolean)

@@ -31,7 +31,7 @@ object FollowUps {
     fun whenText(at: Long) = if (at <= 0) "" else FMT.format(Date(at))
 
     private fun pending(c: Context, f: Fs.FollowUp): PendingIntent {
-        val i = Intent(c, ReminderAlarm::class.java).putExtra("title", "מטלת המשך: ${f.name}").putExtra("text", f.text)
+        val i = Intent(c, ReminderAlarm::class.java).putExtra("title", "מטלת המשך" + (if (f.name.isNotBlank()) ": ${f.name}" else "")).putExtra("text", f.text)
             .putExtra("id", f.ticket).putExtra("n", ("fu" + f.id).hashCode())
         return PendingIntent.getBroadcast(c, ("fu" + f.id).hashCode(), i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
@@ -50,9 +50,9 @@ object FollowUps {
     private fun dp(a: Activity, v: Int) = (v * a.resources.displayMetrics.density).toInt()
 
     /** The "מטלת המשך" dialog on a ticket. [old] edits an existing one. */
-    fun edit(a: Activity, ticketId: String, name: String, old: Fs.FollowUp? = null, done: () -> Unit) {
+    fun edit(a: Activity, ticketId: String, name: String, old: Fs.FollowUp? = null, meeting: String = "", initial: String = "", done: () -> Unit) {
         var chosen = old?.at ?: 0L
-        val what = EditText(a).apply { hint = "מה לעשות? למשל: לדבר עם משה כהן"; textDirection = View.TEXT_DIRECTION_RTL; setText(old?.text ?: "") }
+        val what = EditText(a).apply { hint = "מה לעשות? למשל: לדבר עם משה כהן"; textDirection = View.TEXT_DIRECTION_RTL; setText(old?.text ?: initial) }
         val whenBox = EditText(a).apply { hint = "מתי? למשל: מחר ב-9 (לא חובה)"; textDirection = View.TEXT_DIRECTION_RTL; setText(whenText(chosen)) }
         val pick = Button(a).apply {
             text = "📅 בחירת תאריך ושעה"
@@ -80,7 +80,7 @@ object FollowUps {
                     chosen > 0 && w == whenText(chosen) -> chosen
                     else -> Notify.parseWhen(w) ?: run { Toast.makeText(a, "לא הבנתי מתי. אפשר לבחור מהלוח.", Toast.LENGTH_LONG).show(); return@setPositiveButton }
                 }
-                val f = Fs.FollowUp(old?.id ?: Fs.newId(), ticketId, name, text, at, false, old?.created ?: "")
+                val f = Fs.FollowUp(old?.id ?: Fs.newId(), ticketId, name, text, at, false, old?.created ?: "", old?.meeting ?: meeting)
                 Thread {
                     val ok = Fs.saveFollowUp(a, f)
                     if (ok) schedule(a, f)

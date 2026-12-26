@@ -32,6 +32,7 @@ class TicketActivity : Activity() {
     private var t: Fs.Ticket? = null
     private var msgs: List<Fs.Line> = emptyList()
     private var follow: List<Fs.FollowUp> = emptyList()
+    private var meets: List<Meetings.Meeting> = emptyList()
     private var id = ""
     private var pendingChat = false
 
@@ -78,9 +79,11 @@ class TicketActivity : Activity() {
         Thread {
             val tk = Fs.ticket(this, id)
             val m = Fs.ticketMessages(this, id)
-            val fu = Fs.followUps(this)?.filter { it.ticket == id } ?: emptyList()
+            val allFu = Fs.followUps(this) ?: emptyList()
+            val fu = allFu.filter { it.ticket == id }
+            val mts = if (tk != null && Meetings.allowed(this)) Meetings.forTab(this, allFu).also { Meetings.link(it, listOf(tk)) }.filter { it.ticket == id } else emptyList()
             ui.post {
-                follow = fu
+                follow = fu; meets = mts
                 if (tk == null) { head.removeAllViews(); head.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור, או שהפנייה אוחדה עם אחרת." }); return@post }
                 t = tk; msgs = m ?: emptyList()
                 showHead(tk); showMsgs(m)
@@ -117,6 +120,8 @@ class TicketActivity : Activity() {
         chips.addView(chip(if (tk.urgent) "דחוף" else "לא דחוף", on = false, color = if (tk.urgent) Style.T.danger else Style.T.muted) {
             Thread { Fs.updateTicket(this, tk.id, mapOf("urgent" to !tk.urgent)); ui.post { load() } }.start() })
         chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
+        chips.addView(chip("💡 מה לעשות", color = Style.T.accent) { suggest(tk) })
+        chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
         chips.addView(chip("＋ מטלת המשך", color = Style.T.accent) { FollowUps.edit(this, tk.id, tk.name) { load() } })
         chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
         chips.addView(text(12f, color = Style.T.muted).apply { this.text = tk.srcs.joinToString(" + ") { Export.srcName(it) } })
@@ -130,6 +135,7 @@ class TicketActivity : Activity() {
         for (f in follow.filter { !it.done }.sortedBy { if (it.at > 0) it.at else Long.MAX_VALUE }) head.addView(note("📌 " + f.text + (if (f.at > 0) " · " + FollowUps.whenText(f.at) else "")).apply {
             setOnClickListener { FollowUps.edit(this@TicketActivity, tk.id, tk.name, f) { load() } }
         })
+        for (mt in meets) head.addView(note("📅 פגישה: " + mt.title + " · " + Meetings.day(mt) + " " + Meetings.time(mt)))
         if (tk.archived) head.addView(note("🗄 הפנייה בארכיון. אפשר להחזיר אותה מהתפריט ⋮."))
         if (tk.aliases.isNotEmpty()) head.addView(note("גם בשם: " + tk.aliases.joinToString(", ") + ". הכול בפנייה אחת."))
         if (tk.note.isNotBlank()) head.addView(note(tk.note))
@@ -155,24 +161,25 @@ class TicketActivity : Activity() {
     }
 
     private fun more(tk: Fs.Ticket) {
-        val items = arrayOf("מטלת המשך", "פתיחת הצ'אט", "פתיחת המייל", "טיוטת תשובה", "הערה", "תזכורת", "שינוי סטטוס",
+        val items = arrayOf("מטלת המשך", "💡 מה לעשות (הצעות)", "פתיחת הצ'אט", "פתיחת המייל", "טיוטת תשובה", "הערה", "תזכורת", "שינוי סטטוס",
             "פניות קודמות של האדם", "איחוד עם פנייה אחרת (אותו אדם)", "ייצוא השיחה לאקסל", "מספר טלפון", "הוספה למשפחה וחברים",
             if (tk.archived) "החזרה מהארכיון" else "העברה לארכיון")
         AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
             when (i) {
                 0 -> FollowUps.edit(this, tk.id, tk.name) { load() }
-                1 -> openChat("")
-                2 -> openMail()
-                3 -> withPhone { p -> Dialogs.draft(this, tk, p) { load() } }
-                4 -> Dialogs.note(this, tk) { load() }
-                5 -> Dialogs.reminder(this, tk) { load() }
-                6 -> statusMenu(tk)
-                7 -> history(tk)
-                8 -> Dialogs.merge(this, tk) { load() }
-                9 -> Export.person(this, tk, msgs)
-                10 -> Dialogs.phone(this, tk) { load() }
-                11 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
-                12 -> if (tk.archived) Thread { val ok = Archive.restore(this, tk); ui.post {
+                1 -> suggest(tk)
+                2 -> openChat("")
+                3 -> openMail()
+                4 -> withPhone { p -> Dialogs.draft(this, tk, p) { load() } }
+                5 -> Dialogs.note(this, tk) { load() }
+                6 -> Dialogs.reminder(this, tk) { load() }
+                7 -> statusMenu(tk)
+                8 -> history(tk)
+                9 -> Dialogs.merge(this, tk) { load() }
+                10 -> Export.person(this, tk, msgs)
+                11 -> Dialogs.phone(this, tk) { load() }
+                12 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
+                13 -> if (tk.archived) Thread { val ok = Archive.restore(this, tk); ui.post {
                         Toast.makeText(this, if (ok) "הפנייה חזרה לרשימה, בסטטוס בטיפול" else "לא הצלחתי להחזיר. נסה שוב.", Toast.LENGTH_LONG).show(); load() } }.start()
                     else AlertDialog.Builder(this, Style.dialogTheme()).setTitle("להעביר לארכיון?")
                         .setMessage("הפנייה תיסגר ותוסתר מהרשימה. שום דבר לא נמחק: היא נשמרת בגיליון ואפשר להחזיר אותה.")
@@ -180,6 +187,21 @@ class TicketActivity : Activity() {
                         .setNegativeButton("ביטול", null).show()
             }
         }.show()
+    }
+
+    /** "מה לעשות": the AI reads the conversation and offers 2 or 3 next steps; one tap makes a follow-up. */
+    private fun suggest(tk: Fs.Ticket) {
+        if (!Ai.anyKey(this)) { Toast.makeText(this, "צריך מפתח Gemini בהגדרות", Toast.LENGTH_LONG).show(); return }
+        Toast.makeText(this, "חושב מה לעשות...", Toast.LENGTH_SHORT).show()
+        Thread {
+            val steps = Ai.nextSteps(this, tk.name, tk.summary, msgs.filter { it.source != "note" }.map { it.sender + ": " + it.text })
+            ui.post {
+                if (steps.isEmpty()) { Toast.makeText(this, "לא הצלחתי להציע כרגע. נסה שוב עוד רגע.", Toast.LENGTH_LONG).show(); return@post }
+                AlertDialog.Builder(this, Style.dialogTheme()).setTitle("מה לעשות? לחיצה הופכת למטלה")
+                    .setItems(steps.toTypedArray()) { _, i -> FollowUps.edit(this, tk.id, tk.name, null, "", steps[i]) { load() } }
+                    .setNegativeButton("סגירה", null).show()
+            }
+        }.start()
     }
 
     /** All the earlier tickets of the same person, from the whole history. */

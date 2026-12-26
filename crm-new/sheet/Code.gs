@@ -77,7 +77,9 @@ function doPost(e) {
     if (body.tasks) write_(ss, 'משימות מנהל', TABS.tasks, body.tasks.map(function (k) {
       return [k.id, k.text, k.prio, k.due, k.done, k.from, k.created];
     }));
-    return out_({ ok: true, changes: changes, mails: g.mails, gmail: g.me, gmailError: g.error });
+    var gt = '';
+    if (body.tasks && body.gtasks) { try { gtasks_(body.tasks); } catch (te) { gt = String(te).slice(0, 200); } }
+    return out_({ ok: true, changes: changes, mails: g.mails, gmail: g.me, gmailError: g.error, gtasksError: gt });
   } catch (err) {
     return out_({ ok: false, error: String(err) });
   } finally {
@@ -114,6 +116,32 @@ function keep_(ss, tickets) {
   });
   if (changed && rows.length) sh.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);
 }
+
+/**
+ * Manager tasks also go to Google Tasks (the default list of this Google account), once each.
+ * A task marked done in the app is marked done there too. Nothing else in Google Tasks is touched.
+ */
+function gtasks_(tasks) {
+  var props = PropertiesService.getScriptProperties();
+  tasks.forEach(function (k) {
+    if (!k.id) return;
+    var gid = props.getProperty('GT_' + k.id);
+    var done = String(k.done) === 'כן';
+    if (!gid) {
+      if (done) return;
+      var t = { title: String(k.text).slice(0, 1000), notes: [k.from ? 'מאת ' + k.from : '', k.prio ? 'עדיפות: ' + k.prio : '', k.due ? 'יעד: ' + k.due : ''].filter(String).join('\n') };
+      if (k.dueAt) t.due = k.dueAt;
+      var made = Tasks.Tasks.insert(t, '@default');
+      props.setProperty('GT_' + k.id, made.id + (done ? '|done' : ''));
+    } else if (done && gid.indexOf('|done') < 0) {
+      try { Tasks.Tasks.patch({ status: 'completed' }, '@default', gid); } catch (x) {}
+      props.setProperty('GT_' + k.id, gid + '|done');
+    }
+  });
+}
+
+/** Run once from the editor to let the script add tasks to Google Tasks. */
+function allowGoogleTasks() { Tasks.Tasklists.list({ maxResults: 1 }); }
 
 function takeRequests_(ss) {
   var sh = ss.getSheetByName('בקשות שינוי');

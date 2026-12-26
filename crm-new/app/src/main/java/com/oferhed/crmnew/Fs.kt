@@ -803,7 +803,8 @@ object Fs {
     // ---------- follow-ups (in the app only, never in the Sheet) ----------
 
     /** A follow-up on a ticket: what to do, and when (0 = no time). */
-    data class FollowUp(val id: String, val ticket: String, val name: String, val text: String, val at: Long, val done: Boolean, val created: String)
+    data class FollowUp(val id: String, val ticket: String, val name: String, val text: String, val at: Long, val done: Boolean, val created: String,
+                        /** The meeting it came from ("mtg:event:begin"), if any. */ val meeting: String = "")
 
     fun followUps(c: Context): List<FollowUp>? = try {
         val tok = token(c) ?: throw RuntimeException()
@@ -820,7 +821,7 @@ object Fs {
                 out.add(FollowUp(d.getString("name").substringAfterLast('/'), s("ticket"), s("name"), s("text"),
                     f.optJSONObject("at")?.optString("integerValue")?.toLongOrNull() ?: 0,
                     f.optJSONObject("done")?.optBoolean("booleanValue") ?: false,
-                    f.optJSONObject("created")?.optString("timestampValue") ?: ""))
+                    f.optJSONObject("created")?.optString("timestampValue") ?: "", s("meeting")))
             }
             pageToken = j.optString("nextPageToken")
         } while (pageToken.isNotEmpty())
@@ -829,7 +830,7 @@ object Fs {
 
     fun saveFollowUp(c: Context, f: FollowUp): Boolean = try {
         val tok = token(c)
-        val fields = JSONObject().put("ticket", str(f.ticket)).put("name", str(f.name)).put("text", str(f.text))
+        val fields = JSONObject().put("ticket", str(f.ticket)).put("name", str(f.name)).put("text", str(f.text)).put("meeting", str(f.meeting))
             .put("at", JSONObject().put("integerValue", f.at.toString())).put("done", JSONObject().put("booleanValue", f.done))
             .put("created", JSONObject().put("timestampValue", f.created.ifEmpty { ts(System.currentTimeMillis()) }))
         tok != null && http("PATCH", "$BASE/followups/${f.id}", JSONObject().put("fields", fields).toString(), tok).code in 200..299

@@ -62,6 +62,9 @@ class MainActivity : Activity() {
     private lateinit var followBox: LinearLayout
     private lateinit var followList: LinearLayout
     private var showDoneFollow = false
+    private lateinit var meetBox: LinearLayout
+    private lateinit var meetList: LinearLayout
+    private var pendingRecord: Meetings.Meeting? = null
     // departments
     private lateinit var deptBox: LinearLayout
     private lateinit var deptList: LinearLayout
@@ -130,7 +133,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL; setPadding(dp(6), dp(6), dp(6), dp(10))
             background = GradientDrawable().apply { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
         }
-        for ((k, l) in listOf("inbox" to "👥\nפניות", "follow" to "📌\nמטלות", "tasks" to "📋\nמשימות מנהל", "depts" to "🏢\nמחלקות", "settings" to "⚙️\nהגדרות")) {
+        for ((k, l) in listOf("inbox" to "👥\nפניות", "follow" to "📌\nמטלות", "meetings" to "📅\nפגישות", "tasks" to "📋\nמשימות מנהל", "depts" to "🏢\nמחלקות", "settings" to "⚙️\nהגדרות")) {
             val v = TextView(this).apply {
                 text = l; textSize = 12f; gravity = Gravity.CENTER; maxLines = 2; setPadding(dp(2), dp(5), dp(2), dp(5))
                 setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
@@ -140,11 +143,11 @@ class MainActivity : Activity() {
             tabs.addView(v, LinearLayout.LayoutParams(0, dp(54), 1f).apply { marginEnd = dp(4) })
         }
         root.addView(tabs)
-        buildInbox(); buildTasks(); buildFollow(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildInbox(); buildTasks(); buildFollow(); buildMeetings(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
         window.statusBarColor = if (Style.darkHead()) 0xFF13233A.toInt() else Style.T.soft
         val pr = getSharedPreferences("crmnew", MODE_PRIVATE)
-        if (pr.getBoolean("openSettings", false)) { pr.edit().putBoolean("openSettings", false).apply(); show("settings") } else show("inbox")
+        if (pr.getBoolean("openSettings", false)) { pr.edit().putBoolean("openSettings", false).apply(); show("settings") } else show(intent.getStringExtra("tab")?.takeIf { it in tabViews } ?: "inbox")
     }
 
     private fun round(label: String, click: () -> Unit) = TextView(this).apply {
@@ -167,6 +170,7 @@ class MainActivity : Activity() {
             "inbox" -> { body.addView(inbox, LinearLayout.LayoutParams(-1, -1)); refresh() }
             "tasks" -> { body.addView(tasksBox, LinearLayout.LayoutParams(-1, -1)); loadTasks() }
             "follow" -> { body.addView(followBox, LinearLayout.LayoutParams(-1, -1)); loadFollow() }
+            "meetings" -> { body.addView(meetBox, LinearLayout.LayoutParams(-1, -1)); loadMeetings() }
             "depts" -> { body.addView(deptBox, LinearLayout.LayoutParams(-1, -1)); loadDepts() }
             "settings" -> { body.addView(setBox, LinearLayout.LayoutParams(-1, -1)); buildSettings() }
         }
@@ -480,6 +484,113 @@ class MainActivity : Activity() {
     // ---------- manager tasks ----------
 
     private lateinit var taskList: LinearLayout
+
+    // ---------- meetings from the phone's calendar (Outlook synced), read-only ----------
+
+    private fun buildMeetings() {
+        meetBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        meetList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        meetBox.addView(ScrollView(this).apply { addView(meetList) }, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun loadMeetings() {
+        meetList.removeAllViews()
+        if (!Meetings.allowed(this)) {
+            meetList.addView(text(15f).apply { this.text = "כדי לראות כאן את הפגישות מהיומן, צריך לאשר לאפליקציה לקרוא את היומן בטלפון. שום דבר ביומן לא משתנה ולא נמחק."; setPadding(0, dp(8), 0, dp(8)) })
+            meetList.addView(text(13f, color = Style.T.muted).apply { this.text = "פגישות מאאוטלוק מגיעות ליומן של הטלפון כשבאפליקציית Outlook מופעל: הגדרות ← החשבון ← סנכרון יומנים." })
+            meetList.addView(Button(this).apply { this.text = "חיבור היומן"; setOnClickListener { requestPermissions(arrayOf(android.Manifest.permission.READ_CALENDAR), 41) } })
+            return
+        }
+        meetList.addView(text(14f, color = Style.T.muted).apply { this.text = "טוען..." })
+        Thread {
+            val fu = Fs.followUps(this) ?: emptyList()
+            val list = Meetings.forTab(this, fu)
+            val tickets = if (all.isNotEmpty()) all else (Fs.tickets(this) ?: emptyList())
+            Meetings.link(list, tickets)
+            ui.post { showMeetings(list, fu) }
+        }.start()
+    }
+
+    private fun showMeetings(list: List<Meetings.Meeting>, fu: List<Fs.FollowUp>) {
+        meetList.removeAllViews()
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(text(12f, color = Style.T.muted).apply { this.text = "מהיומן בטלפון, שבועיים קדימה. פגישה יורדת מכאן חצי שעה אחרי שנגמרה, אלא אם יש לה מטלת המשך." }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(text(13f, color = Style.T.accent).apply { this.text = "יומנים"; setPadding(dp(10), dp(6), 0, dp(6)); setOnClickListener { pickCalendars() } })
+        meetList.addView(top)
+        if (RecordService.processing.isNotEmpty()) meetList.addView(text(13f, true, Style.T.accent).apply { this.text = "מכין פרוטוקול מההקלטה האחרונה. תקבל התראה כשהוא יישמר."; setPadding(0, dp(6), 0, 0) })
+        if (list.isEmpty()) { meetList.addView(text(14f, color = Style.T.muted).apply { this.text = "אין פגישות בשבועיים הקרובים ביומנים שנבחרו."; setPadding(0, dp(16), 0, dp(16)) }); return }
+        var lastDay = ""
+        for (mt in list) {
+            val d = Meetings.day(mt)
+            if (d != lastDay) { lastDay = d; meetList.addView(text(14f, true, Style.T.sub).apply { this.text = d; setPadding(0, dp(12), 0, dp(4)) }) }
+            meetList.addView(meetingCard(mt, fu.filter { it.meeting == mt.key && !it.done }), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+    }
+
+    private fun meetingCard(mt: Meetings.Meeting, follow: List<Fs.FollowUp>): View {
+        val now = System.currentTimeMillis()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12))
+            val live = now in mt.begin..mt.end
+            background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setColor(Style.T.surface); setStroke(dp(if (live) 2 else 1), if (live) Style.T.accent else Style.T.border) }
+        }
+        card.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(text(16f, true).apply { this.text = mt.title }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(13f, color = Style.T.muted).apply { this.text = Meetings.time(mt) })
+        })
+        if (mt.place.isNotBlank()) card.addView(text(13f, color = Style.T.muted).apply { this.text = "📍 " + mt.place })
+        if (mt.ticket.isNotEmpty()) card.addView(text(13f, color = Style.T.accent).apply {
+            this.text = "פנייה: ${mt.ticketName} ←"; setPadding(0, dp(4), 0, 0)
+            setOnClickListener { startActivity(Intent(this@MainActivity, TicketActivity::class.java).putExtra("id", mt.ticket)) }
+        })
+        follow.forEach { f -> card.addView(text(13f, color = Style.T.sub).apply { this.text = "📌 " + f.text + (if (f.at > 0) " · " + FollowUps.whenText(f.at) else "") }) }
+        val acts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
+        val isRec = RecordService.recording == mt.key
+        acts.addView(TextView(this).apply {
+            this.text = if (isRec) "⏹ סיום הקלטה" else "🎙 הקלטה"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            setTextColor(if (isRec) Style.T.onAccent else Style.T.text); setPadding(0, dp(9), 0, dp(9))
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(if (isRec) Style.T.danger else Style.T.soft) }
+            setOnClickListener {
+                when {
+                    isRec -> { RecordService.stop(this@MainActivity); Toast.makeText(this@MainActivity, "ההקלטה נעצרה. תקבל התראה כשהפרוטוקול יישמר.", Toast.LENGTH_LONG).show(); ui.postDelayed({ loadMeetings() }, 800) }
+                    RecordService.recording.isNotEmpty() -> Toast.makeText(this@MainActivity, "כבר מקליטים פגישה אחרת", Toast.LENGTH_SHORT).show()
+                    checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED -> { pendingRecord = mt; requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 42) }
+                    else -> startRecord(mt)
+                }
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        acts.addView(TextView(this).apply {
+            this.text = "＋ מטלת המשך"; textSize = 14f; gravity = Gravity.CENTER; setTextColor(Style.T.text); setPadding(0, dp(9), 0, dp(9))
+            background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Style.T.soft) }
+            setOnClickListener { FollowUps.edit(this@MainActivity, mt.ticket, mt.ticketName.ifBlank { mt.title }, null, mt.key) { loadMeetings() } }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(acts)
+        return card
+    }
+
+    private fun startRecord(mt: Meetings.Meeting) {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 43)
+        RecordService.start(this, mt.key, mt.title, Meetings.stamp(mt), mt.ticket)
+        Toast.makeText(this, "מקליט. אפשר לכבות את המסך. לסיום: \"סיום הקלטה\" כאן או בהתראה.", Toast.LENGTH_LONG).show()
+        ui.postDelayed({ if (tab == "meetings") loadMeetings() }, 800)
+    }
+
+    private fun pickCalendars() {
+        Thread {
+            val cals = Meetings.calendars(this); val chosen = Meetings.chosen(this)
+            ui.post {
+                if (cals.isEmpty()) { Toast.makeText(this, "לא נמצאו יומנים בטלפון", Toast.LENGTH_LONG).show(); return@post }
+                val names = cals.map { it.name + (if (it.account.isNotBlank() && it.account != it.name) " · " + it.account else "") }.toTypedArray()
+                val on = BooleanArray(cals.size) { cals[it].id in chosen }
+                AlertDialog.Builder(this, Style.dialogTheme()).setTitle("מאילו יומנים להציג פגישות")
+                    .setMultiChoiceItems(names, on) { _, i, v -> on[i] = v }
+                    .setPositiveButton("שמירה") { _, _ -> Meetings.setChosen(this, cals.filterIndexed { i, _ -> on[i] }.map { it.id }.toSet()); loadMeetings() }
+                    .setNegativeButton("ביטול", null).show()
+            }
+        }.start()
+    }
 
     // ---------- follow-ups: every "מטלת המשך" from every ticket, by date ----------
 
@@ -1095,6 +1206,9 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 37) { Boxes.afterPermission(this); if (tab == "settings") buildSettings() }
+        if (requestCode == 41 && tab == "meetings") loadMeetings()
+        if (requestCode == 42) { val mt = pendingRecord; pendingRecord = null
+            if (mt != null && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecord(mt) }
     }
 
     private fun pickVoice(business: Boolean) {

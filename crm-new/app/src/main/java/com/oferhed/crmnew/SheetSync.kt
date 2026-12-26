@@ -77,6 +77,9 @@ object SheetSync {
     }
 
     /** Call often; it syncs at most every 3 minutes (or now when forced). */
+    /** Why manager tasks could not go to Google Tasks at the last sync ("" = fine). */
+    fun gtasksErr(c: Context): String = p(c).getString("gtasksErr", "") ?: ""
+
     /** When the sheet last took a full copy of the tickets (0 = never). */
     fun okAt(c: Context): Long = p(c).getLong("sheetOkAt", 0)
 
@@ -102,7 +105,9 @@ object SheetSync {
                     .put("archived", if (t.archived) "כן" else "").put("reason", t.closeReason)) } })
                 .put("tasks", JSONArray().apply { tasks.forEach { k -> put(JSONObject()
                     .put("id", k.id).put("text", k.text).put("prio", Tasks.label(k.prio)).put("due", k.due)
-                    .put("done", if (k.done) "כן" else "").put("from", k.from).put("created", Export.local(k.created))) } })
+                    .put("done", if (k.done) "כן" else "").put("from", k.from).put("created", Export.local(k.created))
+                    .put("dueAt", Notify.parseWhen(k.due)?.let { at -> java.text.SimpleDateFormat("yyyy-MM-dd'T'00:00:00'Z'", java.util.Locale.US).format(java.util.Date(at)) } ?: "")) } })
+                .put("gtasks", true)
             val r = post(url(c), body.toString())
             if (r == null) { lastNote = "הגיליון לא ענה"; return false }
             val j = JSONObject(r)
@@ -114,6 +119,7 @@ object SheetSync {
                     takeMails(c, j.optJSONArray("mails") ?: JSONArray(), me)
                 } else p(c).edit().putString("gmailErr", j.optString("gmailError").ifBlank { "הגיליון לא קרא את ג'ימייל" }.take(120)).apply()
             }
+            p(c).edit().putString("gtasksErr", j.optString("gtasksError")).apply()
             val changes = j.optJSONArray("changes") ?: JSONArray()
             var done = 0
             for (i in 0 until changes.length()) if (apply(c, changes.getJSONObject(i), tickets, tasks)) done++

@@ -42,7 +42,7 @@ class WizardActivity : Activity() {
     }
     private fun btn(l: String, f: () -> Unit) = Button(this).apply { text = l; isAllCaps = false; setOnClickListener { f() } }
 
-    private val STEPS = 7
+    private val STEPS = 8
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Style.apply(this, false)
@@ -136,6 +136,25 @@ class WizardActivity : Activity() {
                     catch (e: Exception) { Toast.makeText(this, "בחירת התיקייה לא נפתחה", Toast.LENGTH_SHORT).show() } }
             }
             4 -> {
+                title("יומן הפגישות", "הפגישות מהיומן בטלפון מופיעות בלשונית \"פגישות\", עם קישור לפנייה של אותו אדם וכפתור הקלטה לפרוטוקול. שום דבר ביומן לא משתנה.")
+                page.addView(text(13f, color = Style.T.muted).apply { text = "פגישות מאאוטלוק של העבודה: באפליקציית Outlook בטלפון מפעילים סנכרון יומנים (הגדרות ← החשבון ← סנכרון יומנים). אחרי זה הן מופיעות ביומן של הטלפון."; setPadding(0, 0, 0, dp(8)) })
+                if (!Meetings.allowed(this)) perm("קריאת היומן", "כדי להציג את הפגישות", false) { requestPermissions(arrayOf(Manifest.permission.READ_CALENDAR), 34) }
+                else {
+                    perm("קריאת היומן", "כדי להציג את הפגישות", true) {}
+                    val cals = Meetings.calendars(this); val chosen = Meetings.chosen(this).toMutableSet()
+                    if (cals.isEmpty()) page.addView(text(14f).apply { text = "לא נמצאו יומנים בטלפון. אחרי שתפעיל סנכרון ב-Outlook, אפשר לבחור כאן או בלשונית פגישות." })
+                    else page.addView(text(14f, true).apply { text = "מאילו יומנים להציג פגישות:"; setPadding(0, dp(8), 0, dp(4)) })
+                    for (k in cals) page.addView(android.widget.CheckBox(this).apply {
+                        text = k.name + (if (k.account.isNotBlank() && k.account != k.name) " · " + k.account else "") + (if (Meetings.looksOutlook(k)) "  (אאוטלוק)" else "")
+                        isChecked = k.id in chosen; setTextColor(Style.T.text)
+                        setOnCheckedChangeListener { _, v -> if (v) chosen.add(k.id) else chosen.remove(k.id) }
+                    })
+                    if (Build.VERSION.SDK_INT >= 23) perm("מיקרופון", "כדי להקליט פגישות לפרוטוקול", checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 35) }
+                    if (cals.isNotEmpty()) save.add { Meetings.setChosen(this, chosen) }
+                }
+            }
+            5 -> {
                 title("בינה מלאכותית", "מפתח Gemini חינמי מ-Google AI Studio, ואם יש לך גם מפתח Claude או GPT. המפתחות נשמרים רק בטלפון.")
                 val g = edit(if (Ai.geminiKey(this).isBlank()) "מפתח Gemini" else "יש מפתח Gemini שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
                 val c = edit(if (Ai.claudeKey(this).isBlank()) "מפתח Claude (לא חובה)" else "יש מפתח Claude שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
@@ -145,14 +164,14 @@ class WizardActivity : Activity() {
                 save.add { if (g.text.isNotBlank()) Ai.setGeminiKey(this, g.text.toString()); if (c.text.isNotBlank()) Ai.setClaudeKey(this, c.text.toString())
                     if (x.text.isNotBlank()) Ai.setGptKey(this, x.text.toString()) }
             }
-            5 -> {
+            6 -> {
                 title("חלון לגיליון גוגל (רשות)", "הפניות נכתבות גם לגיליון בדרייב שלך, וכל מי שיש לו גישה אליו יכול לקרוא ולבקש שינויים. אפשר לדלג ולהגדיר אחר כך.")
                 val u = edit("כתובת ה-Web app של הגיליון", SheetSync.url(this), InputType.TYPE_TEXT_VARIATION_URI)
                 val k = edit("קוד החיבור", SheetSync.code(this))
                 page.addView(u); page.addView(k)
                 save.add { if (u.text.isNotBlank()) SheetSync.set(this, u.text.toString(), k.text.toString()) }
             }
-            6 -> {
+            7 -> {
                 title("סגנון", "איך האפליקציה תיראה. אפשר להחליף בהגדרות.")
                 for ((key, pal) in Style.ALL) page.addView(btn((if (Style.key(this) == key) "✓ " else "") + pal.name) {
                     Style.set(this, key); Toast.makeText(this, "הסגנון יתחלף כשתחזור לאפליקציה", Toast.LENGTH_SHORT).show(); draw()
