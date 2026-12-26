@@ -1039,7 +1039,7 @@ class MainActivity : Activity() {
         unclearBox.removeAllViews()
         if (status != "new") return
         if (waitingN > 0) unclearBox.addView(text(12f, color = Style.T.muted).apply {
-            this.text = "$waitingN שיחות מחכות 10 דקות שקט לפני שנבדק אם זו פנייה"
+            this.text = "$waitingN שיחות מחכות ${Filter.quietMin(this)} דקות שקט לפני שנבדק אם זו פנייה"
             setPadding(0, 0, 0, dp(6))
         })
         if (items.isEmpty()) return
@@ -1145,6 +1145,12 @@ class MainActivity : Activity() {
         inner.addView(boxes)
         inner.addView(btn("חיבור ג'ימייל מהטלפון") { Boxes.chooseGmail(this) })
         inner.addView(btn("+ תיבה אחרת (בהקלדה)") { addBox { drawBoxes() } })
+
+        inner.addView(h("זמן המתנה לוואטסאפ"))
+        inner.addView(small("כמה דקות לחכות אחרי ההודעה האחרונה של אדם חדש לפני שבודקים אם זו פנייה, כדי שכל ההודעות שלו ייכנסו יחד. מייל נבדק מיד, בלי המתנה."))
+        val qm = edit("דקות", Filter.quietMin(this).toString(), InputType.TYPE_CLASS_NUMBER)
+        inner.addView(qm)
+        inner.addView(btn("שמירה") { Filter.setQuietMin(this, qm.text.toString().toIntOrNull() ?: 3); saved() })
 
         inner.addView(h("פנייה שנסגרה"))
         inner.addView(small("אם התושב כותב שוב בתוך מספר הימים הזה על אותו נושא, הפנייה נפתחת מחדש. נושא אחר, או אחרי הזמן הזה, פותח פנייה חדשה עם קישור לקודמת."))

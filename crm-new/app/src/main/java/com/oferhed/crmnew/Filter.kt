@@ -10,13 +10,17 @@ import org.json.JSONObject
 
 /**
  * The smart filter. A message from someone without a ticket waits on the phone.
- * After 10 quiet minutes (each new message restarts them) the whole exchange is judged:
+ * After the quiet minutes (Settings, default 3; mail at once) (each new message restarts them) the whole exchange is judged:
  *   request -> a ticket opens; noise -> nothing; unclear -> the "לא ברור" list, where ✓ opens a ticket.
  * Unclear items not marked disappear after 2 days. Family and friends never open a ticket.
  * A message from someone who already has a ticket joins it at once.
  */
 object Filter {
-    const val QUIET_MS = 10 * 60_000L
+    /** WhatsApp: minutes of quiet before a new person's messages are judged (Settings, default 3). Mail: judged at once. */
+    fun quietMin(c: Context) = prefs(c).getInt("quietMin", 3)
+    fun setQuietMin(c: Context, m: Int) = prefs(c).edit().putInt("quietMin", m.coerceIn(0, 120)).apply()
+    fun quietMs(c: Context) = quietMin(c) * 60_000L
+    private fun waitFor(c: Context, pkg: String) = if (Fs.kindOf(pkg) == "mail") 0L else quietMs(c)
     const val UNCLEAR_MS = 2 * 24 * 60 * 60_000L
 
     private fun prefs(c: Context) = c.getSharedPreferences("crmnew_filter", Context.MODE_PRIVATE)
@@ -129,7 +133,7 @@ object Filter {
         if (p.optString("state") == "unclear") p.put("state", "wait") // a new message: judge again after the quiet time
         all.put(sender, p)
         store(c, all)
-        schedule(c, System.currentTimeMillis() + QUIET_MS + 5_000)
+        schedule(c, System.currentTimeMillis() + waitFor(c, pkg) + 5_000)
     }
 
     private fun last9(s: String) = s.filter { it.isDigit() }.takeLast(9)
@@ -173,7 +177,7 @@ object Filter {
             when (p.optString("state")) {
                 "unclear" -> if (now > p.optLong("expire")) all.remove(sender)
                 "wait" -> {
-                    val due = p.optLong("last") + QUIET_MS
+                    val due = p.optLong("last") + waitFor(c, p.optString("pkg"))
                     if (now < due) { next = minOf(next, due); continue }
                     if (isFamily(c, sender)) { all.remove(sender); continue }
                     // someone who opened a ticket meanwhile (by share or ✓) just joins it
@@ -192,7 +196,7 @@ object Filter {
                     when (verdict) {
                         "request" -> { if (hasOpen) open(c, p) else if (samePhone != null) open(c, p, samePhone.id) else openOrNew(c, p, texts); all.remove(sender) }
                         "noise" -> all.remove(sender)
-                        "retry" -> { p.put("last", now - QUIET_MS + 5 * 60_000L); next = minOf(next, now + 5 * 60_000L) }
+                        "retry" -> { p.put("last", now - waitFor(c, p.optString("pkg")) + 5 * 60_000L); next = minOf(next, now + 5 * 60_000L) }
                         else -> { p.put("state", "unclear").put("expire", now + UNCLEAR_MS).put("why", why) }
                     }
                 }
