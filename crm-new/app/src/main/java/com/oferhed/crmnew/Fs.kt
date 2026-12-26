@@ -197,7 +197,9 @@ object Fs {
     data class Dept(
         val id: String, val name: String, val contact: String, val phone: String,
         val days: Int, val auto: Boolean, val order: Int,
-        val contacts: List<Pair<String, String>> = if (contact.isBlank() && phone.isBlank()) emptyList() else listOf(contact to phone)
+        val contacts: List<Pair<String, String>> = if (contact.isBlank() && phone.isBlank()) emptyList() else listOf(contact to phone),
+        /** Empty = a division (אגף). Otherwise the id of the division this department sits under. */
+        val parent: String = ""
     )
 
     /** The departments of the current CRM's "מחלקות" tab (without אישי / לא רלוונטי / אחר). */
@@ -210,8 +212,15 @@ object Fs {
     /** Names added to DEFAULT_DEPTS after the first version; added once to an existing list. */
     private val ADDED_V2 = listOf("לשכה")
 
+    /** Divisions (the existing top-level names) and the departments Ofer dictated under them on Dec 26. */
+    private val SUB_V3: List<Pair<String, List<String>>> = listOf(
+        "חינוך" to listOf("גיל הרך", "יסודי", "על יסודי", "חינוך מיוחד"),
+        "תפו\"ס" to listOf("צהרונים"),
+        "ארנונה וגבייה" to emptyList()
+    )
+
     private fun deptFields(d: Dept) = JSONObject()
-        .put("name", str(d.name))
+        .put("name", str(d.name)).put("parent", str(d.parent))
         // the first contact stays in contact/phone too, for anything that reads only one
         .put("contact", str(d.contacts.firstOrNull()?.first ?: "")).put("phone", str(d.contacts.firstOrNull()?.second ?: ""))
         .put("contacts", JSONObject().put("arrayValue", JSONObject().put("values", JSONArray().apply {
@@ -242,7 +251,7 @@ object Fs {
                     (m.optJSONObject("name")?.optString("stringValue") ?: "") to (m.optJSONObject("phone")?.optString("stringValue") ?: "")
                 } else if (s("contact").isBlank() && s("phone").isBlank()) emptyList() else listOf(s("contact") to s("phone"))
                 out.add(Dept(d.getString("name").substringAfterLast('/'), s("name"), s("contact"), s("phone"),
-                    n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order"), contacts))
+                    n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order"), contacts, s("parent")))
             }
             if (out.isNotEmpty() && !prefs(c).getBoolean("seededV2", false)) {
                 val writes = JSONArray()
@@ -257,6 +266,26 @@ object Fs {
                 if (writes.length() == 0 || http("POST", "$BASE:commit",
                         JSONObject().put("writes", writes).toString(), tok).code in 200..299)
                     prefs(c).edit().putBoolean("seededV2", true).apply()
+            }
+            if (out.isNotEmpty() && !prefs(c).getBoolean("seededV3_" + SUB_V3.hashCode(), false)) {
+                val writes = JSONArray()
+                var order = (out.maxOfOrNull { it.order } ?: 0) + 1
+                for ((division, kids) in SUB_V3) {
+                    val dv = out.firstOrNull { it.parent.isEmpty() && it.name == division }
+                        ?: Dept(newId(), division, "", "", 3, false, order++).also { d ->
+                            out.add(d)
+                            writes.put(JSONObject().put("update", JSONObject().put("name", "$DB/departments/${d.id}").put("fields", deptFields(d))))
+                        }
+                    for (k in kids) {
+                        if (out.any { it.parent == dv.id && it.name == k }) continue
+                        val d = Dept(newId(), k, "", "", 3, false, order++, emptyList(), dv.id)
+                        out.add(d)
+                        writes.put(JSONObject().put("update", JSONObject().put("name", "$DB/departments/${d.id}").put("fields", deptFields(d))))
+                    }
+                }
+                if (writes.length() == 0 || http("POST", "$BASE:commit",
+                        JSONObject().put("writes", writes).toString(), tok).code in 200..299)
+                    prefs(c).edit().putBoolean("seededV3_" + SUB_V3.hashCode(), true).apply()
             }
             if (out.isEmpty() && !prefs(c).getBoolean("seeded", false)) {
                 val writes = JSONArray()

@@ -121,7 +121,7 @@ class MainActivity : Activity() {
         val deptInner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         deptInner.addView(deptList)
         deptInner.addView(Button(this).apply {
-            this.text = "+ מחלקה ואיש קשר"
+            this.text = "+ אגף חדש"
             isAllCaps = false
             setOnClickListener { editDept(null) }
         })
@@ -261,35 +261,47 @@ class MainActivity : Activity() {
             return
         }
         depts = d
-        for (k in d) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat(); setStroke(dp(1), Style.T.border); setColor(Style.T.surface)
-                }
-                setOnClickListener { editDept(k) }
+        val ids = d.map { it.id }.toSet()
+        // a department whose division was deleted shows as a division of its own
+        val tops = d.filter { it.parent.isEmpty() || it.parent !in ids }
+        for (top in tops) {
+            deptList.addView(card(top, true), LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6); bottomMargin = dp(4) })
+            for (k in d.filter { it.parent == top.id }) {
+                deptList.addView(card(k, false), LinearLayout.LayoutParams(-1, -2).apply { marginStart = dp(22); bottomMargin = dp(4) })
             }
-            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            top.addView(text(16f, true).apply { this.text = k.name }, LinearLayout.LayoutParams(0, -2, 1f))
-            top.addView(TextView(this).apply {
-                text = if (k.auto) "אוטומטי" else "ידני"
-                textSize = 11f
-                setPadding(dp(8), dp(3), dp(8), dp(3))
-                setTextColor(if (k.auto) Style.T.sub else Style.T.muted)
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(999).toFloat(); setColor(if (k.auto) Style.T.soft else Style.T.soft)
-                }
+            deptList.addView(TextView(this).apply {
+                text = "+ מחלקה תחת ${top.name}"; textSize = 13f; setTextColor(Style.T.accent)
+                setPadding(dp(22), dp(2), 0, dp(8))
+                setOnClickListener { editDept(null, top.id) }
             })
-            card.addView(top)
-            val who = k.contacts.map { (n, p) -> listOf(n, p).filter { it.isNotBlank() }.joinToString(" · ") }.filter { it.isNotEmpty() }
-            card.addView(text(13f, color = if (who.isEmpty()) Style.T.warn else Style.T.sub).apply {
-                this.text = if (who.isEmpty()) "חסר איש קשר: לחץ להוספה" else who.joinToString("\n")
-            })
-            card.addView(text(12f, color = Style.T.muted).apply { this.text = "מעקב אחרי ${k.days} ימים" })
-            deptList.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
         Style.paint(deptList, resources.displayMetrics.density)
+    }
+
+    private fun card(k: Fs.Dept, division: Boolean): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat(); setStroke(dp(1), Style.T.border)
+                setColor(if (division) Style.T.surface else Style.T.soft)
+            }
+            setOnClickListener { editDept(k) }
+        }
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(text(if (division) 16f else 15f, true).apply { this.text = (if (division) "אגף " else "") + k.name.removePrefix("אגף ") },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        if (k.auto) top.addView(TextView(this).apply {
+            text = "אוטומטי"; textSize = 11f
+            setPadding(dp(8), dp(3), dp(8), dp(3)); setTextColor(Style.T.sub)
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.T.soft) }
+        })
+        card.addView(top)
+        val who = k.contacts.map { (n, p) -> listOf(n, p).filter { it.isNotBlank() }.joinToString(" · ") }.filter { it.isNotEmpty() }
+        card.addView(text(13f, color = if (who.isEmpty()) Style.T.muted else Style.T.sub).apply {
+            this.text = if (who.isEmpty()) "אין איש קשר" else who.joinToString("\n")
+        })
+        return card
     }
 
     private fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).apply {
@@ -302,8 +314,21 @@ class MainActivity : Activity() {
     private fun label(t: String) = text(12f, color = Style.T.muted).apply { this.text = t; setPadding(0, dp(8), 0, 0) }
 
     /** Add (d == null) or edit a department: name, contact, phone, follow-up days, automatic reminder. */
-    private fun editDept(d: Fs.Dept?) {
+    private fun editDept(d: Fs.Dept?, parentForNew: String = "") {
         val name = field("למשל: חינוך", d?.name ?: "")
+        // where it sits: a division of its own, or under one of the divisions
+        val tops = depts.filter { it.parent.isEmpty() && it.id != d?.id }
+        val hasKids = d != null && depts.any { it.parent == d.id }
+        val choices = listOf("" to "אגף בפני עצמו") + (if (hasKids) emptyList() else tops.map { it.id to "תחת אגף ${it.name.removePrefix("אגף ")}" })
+        var parentPick = d?.parent ?: parentForNew
+        val parentSpin = android.widget.Spinner(this).apply {
+            adapter = android.widget.ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, choices.map { it.second })
+            setSelection(maxOf(0, choices.indexOfFirst { it.first == parentPick }))
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) { parentPick = choices[pos].first }
+                override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+            }
+        }
         val days = field("3", (d?.days ?: 3).toString(), InputType.TYPE_CLASS_NUMBER)
         val auto = Switch(this).apply {
             text = "תזכורת אוטומטית לאנשי הקשר אחרי מספר הימים"
@@ -350,7 +375,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            addView(label("שם המחלקה")); addView(name)
+            addView(label("שם")); addView(name)
+            addView(label("מיקום")); addView(parentSpin)
             addView(label("אנשי קשר"))
             addView(rows)
             addView(Button(this@MainActivity).apply { text = "+ איש קשר נוסף"; setOnClickListener { addRow("", "") } })
@@ -358,7 +384,7 @@ class MainActivity : Activity() {
             addView(auto)
         }
         val b = AlertDialog.Builder(this, Style.dialogTheme())
-            .setTitle(if (d == null) "מחלקה חדשה" else d.name)
+            .setTitle(if (d != null) d.name else if (parentForNew.isEmpty()) "אגף חדש" else "מחלקה חדשה")
             .setView(ScrollView(this).apply { addView(form) })
             .setPositiveButton("שמירה", null)
             .setNegativeButton("ביטול", null)
@@ -372,7 +398,7 @@ class MainActivity : Activity() {
                 val list = fields.map { (a, b) -> a.text.toString().trim() to b.text.toString().trim() }
                     .filter { it.first.isNotEmpty() || it.second.isNotEmpty() }
                 val nd = Fs.Dept(d?.id ?: Fs.newId(), n, list.firstOrNull()?.first ?: "", list.firstOrNull()?.second ?: "",
-                    dd, auto.isChecked, d?.order ?: ((depts.maxOfOrNull { it.order } ?: 0) + 1), list)
+                    dd, auto.isChecked, d?.order ?: ((depts.maxOfOrNull { it.order } ?: 0) + 1), list, parentPick)
                 Thread {
                     val ok = Fs.saveDept(this, nd)
                     ui.post {
@@ -382,6 +408,10 @@ class MainActivity : Activity() {
                 }.start()
             }
             if (d != null) dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                if (depts.any { it.parent == d.id }) {
+                    Toast.makeText(this, "באגף יש מחלקות. קודם להעביר או למחוק אותן.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
                 AlertDialog.Builder(this, Style.dialogTheme())
                     .setMessage("למחוק את המחלקה \"${d.name}\"?")
                     .setPositiveButton("מחיקה") { _, _ ->
