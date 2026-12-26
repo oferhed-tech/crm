@@ -45,7 +45,22 @@ class MainActivity : Activity() {
     /** The source filter: "" all, "wa", "mail", "call". */
     private var src = ""
     private lateinit var srcRow: LinearLayout
-    private val SOURCES = listOf(Triple("", "", "הכל"), Triple("wa", "💬", "וואטסאפ"), Triple("mail", "✉️", "מייל"), Triple("call", "📞", "שיחות"))
+    private val SOURCES = listOf(Triple("", "", "הכל"), Triple("wa", "💬", "וואטסאפ"), Triple("mail", "✉️", "מייל"), Triple("call", "📞", "שיחות"), Triple("other", "📝", "אחר"))
+
+    /** Where a ticket came from: its stored sources, or its source label for older tickets; "other" when neither says. */
+    private fun srcKeys(t: Fs.Ticket): Set<String> {
+        val k = t.srcs.filter { it in setOf("wa", "mail", "call") }.toMutableSet()
+        if (k.isEmpty()) {
+            val s = t.source
+            when {
+                s.contains("וואטסאפ") || s.contains("whatsapp", true) -> k.add("wa")
+                s.contains("מייל") || s.contains("ג'ימייל") || s.contains("אאוטלוק") || s.contains("mail", true) || s.contains("outlook", true) -> k.add("mail")
+                s.contains("שיחה") || s == "call" || s == "callrec" -> k.add("call")
+            }
+        }
+        if (k.isEmpty()) k.add("other")
+        return k
+    }
     private var all: List<Fs.Ticket> = emptyList()
     private lateinit var body: LinearLayout
     private val tabViews = HashMap<String, TextView>()
@@ -296,13 +311,15 @@ class MainActivity : Activity() {
         val q = query
         val qd = q.filter { it.isDigit() }
         return all.filter { if (q.isEmpty()) it.status == status && !it.archived else true }
-            .filter { src.isEmpty() || src in it.srcs }
+            .filter { src.isEmpty() || src in srcKeys(it) }
             .filter { q.isEmpty() || it.name.contains(q) || it.summary.contains(q) || it.lastText.contains(q) || it.div.contains(q) || it.dep.contains(q) ||
                 it.aliases.any { a -> a.contains(q) } || (qd.length >= 3 && it.phone.filter { c -> c.isDigit() }.contains(qd)) }
             .sortedWith(compareByDescending<Fs.Ticket> { it.urgent }.thenBy { it.updated })
     }
 
     private fun render() {
+        // a source with nothing in the chosen status never stays selected
+        if (src.isNotEmpty() && all.none { it.status == status && !it.archived && src in srcKeys(it) }) src = ""
         val autoN = Archive.autoList(all).size
         autoBtn.visibility = if (query.isEmpty() && status == "new") View.VISIBLE else View.GONE
         autoBtn.text = if (autoN > 0) "🗄 נכנסו לארכיון לבד · $autoN · לבדיקה" else "🗄 נכנסו לארכיון לבד · אין כרגע"
@@ -312,7 +329,7 @@ class MainActivity : Activity() {
             val mine = all.filter { it.status == k && !it.archived }
             val n = mine.size
             val on = k == status
-            val parts = SOURCES.drop(1).map { (key, icon, _) -> icon to mine.count { key in it.srcs } }.filter { it.second > 0 }
+            val parts = SOURCES.drop(1).map { (key, icon, _) -> icon to mine.count { key in srcKeys(it) } }.filter { it.second > 0 }
             // one source: just its icon next to the count (no second number); several: how many from each
             // only the number on the chip; the source row below shows the split of the chosen chip
             val label = "$l  $n"
@@ -322,14 +339,15 @@ class MainActivity : Activity() {
                 if (on) typeface = Typeface.DEFAULT_BOLD
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); if (on) setColor(Style.T.accent) else { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) } }
-                setOnClickListener { status = k; render() }
+                setOnClickListener { status = k; src = ""; render() }
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         }
         // the source row: all, WhatsApp, mail, calls; a tap filters the list
         srcRow.removeAllViews()
         val inStatus = all.filter { it.status == status && !it.archived }
         for ((key, icon, name) in SOURCES) {
-            val n = if (key == "") inStatus.size else inStatus.count { key in it.srcs }
+            val n = if (key == "") inStatus.size else inStatus.count { key in srcKeys(it) }
+            if (key == "other" && n == 0) continue // "אחר" only when some ticket has no known source
             val on = key == src
             srcRow.addView(TextView(this).apply {
                 text = (if (icon.isEmpty()) "" else "$icon ") + "$name $n"; textSize = 12.5f
