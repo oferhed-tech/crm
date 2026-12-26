@@ -140,7 +140,7 @@ class MainActivity : Activity() {
         }
         // the tabs: every icon and every label the same size (Settings is in the ⋮ menu)
         for ((k, icon, l) in listOf(Triple("inbox", "👥", "פניות"), Triple("follow", "📌", "מטלות"), Triple("meetings", "📅", "פגישות"),
-                Triple("tasks", "📋", "משימות"), Triple("depts", "🏢", "מחלקות"))) {
+                Triple("tasks", "📋", "משימות"))) {
             val sp = android.text.SpannableString("$icon\n$l")
             sp.setSpan(android.text.style.AbsoluteSizeSpan(22, true), 0, icon.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
             val v = TextView(this).apply {
@@ -467,16 +467,17 @@ class MainActivity : Activity() {
     }
 
     private fun menu() {
-        val items = arrayOf("⚙️ הגדרות", "🗄 ארכיון", "📊 דוח לאקסל עם סיכום (בוחרים טווח)", "ייצוא הרשימה שעל המסך לאקסל", "סנכרון עם הגיליון עכשיו", "אשף הפתיחה")
+        val items = arrayOf("⚙️ הגדרות", "🏢 מחלקות", "🗄 ארכיון", "📊 דוח לאקסל עם סיכום (בוחרים טווח)", "ייצוא הרשימה שעל המסך לאקסל", "סנכרון עם הגיליון עכשיו", "אשף הפתיחה")
         AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
             when (i) {
                 0 -> show("settings")
-                1 -> startActivity(Intent(this, ArchiveActivity::class.java).putExtra("q", query))
-                2 -> Report.pick(this)
-                3 -> Export.tickets(this, shown(), if (query.isNotEmpty()) "חיפוש" else Fs.STATUSES.firstOrNull { it.first == status }?.second ?: "")
-                4 -> if (!SheetSync.on(this)) Toast.makeText(this, "אין עדיין חלון לגיליון. מגדירים בהגדרות.", Toast.LENGTH_LONG).show()
+                1 -> show("depts")
+                2 -> startActivity(Intent(this, ArchiveActivity::class.java).putExtra("q", query))
+                3 -> Report.pick(this)
+                4 -> Export.tickets(this, shown(), if (query.isNotEmpty()) "חיפוש" else Fs.STATUSES.firstOrNull { it.first == status }?.second ?: "")
+                5 -> if (!SheetSync.on(this)) Toast.makeText(this, "אין עדיין חלון לגיליון. מגדירים בהגדרות.", Toast.LENGTH_LONG).show()
                      else Thread { SheetSync.sync(this); ui.post { Toast.makeText(this, SheetSync.lastNote, Toast.LENGTH_LONG).show(); refresh() } }.start()
-                5 -> startActivity(Intent(this, WizardActivity::class.java))
+                6 -> startActivity(Intent(this, WizardActivity::class.java))
             }
         }.show()
     }
