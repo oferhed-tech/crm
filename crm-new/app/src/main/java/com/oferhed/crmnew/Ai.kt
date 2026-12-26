@@ -414,7 +414,7 @@ object Ai {
 
     // ---------- department, summary, urgency ----------
 
-    data class Enrich(val div: String, val dep: String, val summary: String, val urgent: Boolean, val solved: Boolean)
+    data class Enrich(val div: String, val dep: String, val summary: String, val urgent: Boolean, val solved: Boolean, val request: Boolean = true)
 
     /** Which division and department, a one-line summary, and whether it is urgent. Null when Gemini can't answer now. */
     fun enrich(c: Context, texts: List<String>): Enrich? {
@@ -424,13 +424,14 @@ object Ai {
 2. כתוב שורת סיכום אחת, קצרה, בעברית, בלי שמות: מה התושב מבקש.
 3. urgent: true רק בסכנה, בטיחות, או משהו שחייב טיפול היום.
 4. solved: true אם ההודעה האחרונה של התושב אומרת שהעניין טופל או מודה על הטיפול.
+5. request: true אם יש בשיחה בקשה, שאלה, תלונה או עניין שצריך טיפול בעבודה. false אם זו רק שיחה חברית או אישית (ברכות, דרישת שלום, חדשות אישיות, בדיחות) בלי שום בקשה. אם יש ספק, true.
 האגפים והמחלקות:
 """ + deptLines(c) + """
-ענה ב-JSON בלבד: {"div":"","dep":"","summary":"","urgent":false,"solved":false}"""
+ענה ב-JSON בלבד: {"div":"","dep":"","summary":"","urgent":false,"solved":false,"request":true}"""
         val user = texts.takeLast(30).joinToString("\n") { it.take(800) }
         val r = ask(c, system, user, job = "classify") as? Res.Ok ?: return null
         return Enrich(r.j.optString("div"), r.j.optString("dep"), r.j.optString("summary").take(200),
-            r.j.optBoolean("urgent"), r.j.optBoolean("solved"))
+            r.j.optBoolean("urgent"), r.j.optBoolean("solved"), r.j.optBoolean("request", true))
     }
 
     // ---------- drafts ----------

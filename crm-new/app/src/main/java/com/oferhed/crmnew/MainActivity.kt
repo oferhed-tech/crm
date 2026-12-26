@@ -265,6 +265,7 @@ class MainActivity : Activity() {
                 try { Enricher.step(this, t) } catch (_: Exception) {}
                 try { SheetSync.maybe(this) } catch (_: Exception) {}
                 try { if (Filter.familySweep(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
+                try { if (Enricher.sweepFriendly(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
                 try { if (Archive.step(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
             }
         }.start()

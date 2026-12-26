@@ -21,7 +21,10 @@ object Enricher {
         if (busy || !Ai.anyKey(c) || System.currentTimeMillis() - last < 12_000) return
         val now = System.currentTimeMillis()
         // also tickets from before version 17, which never counted their messages (count = sumCount = 0)
-        val t = tickets.firstOrNull { it.status != "closed" && (it.count != it.sumCount || it.summary.isBlank()) && now - (failed[it.id] ?: 0) > 600_000 } ?: return
+        val checked = p(c).getStringSet("reqChecked", emptySet()) ?: emptySet()
+        // also, once, every open ticket from before the "שיחה חברית" check
+        val t = tickets.firstOrNull { it.status != "closed" && !it.archived && (it.count != it.sumCount || it.summary.isBlank() || (it.status == "new" && it.id !in checked)) &&
+            now - (failed[it.id] ?: 0) > 600_000 } ?: return
         busy = true; last = now
         try {
             val msgs = Fs.ticketMessages(c, t.id) ?: return
@@ -30,8 +33,29 @@ object Enricher {
             v["summary"] = e.summary.ifBlank { "-" }; v["urgent"] = e.urgent; v["sumCount"] = t.count; v["solved"] = e.solved
             if (!t.manual && e.div.isNotBlank()) { v["div"] = e.div; v["dep"] = e.dep }
             Fs.updateTicket(c, t.id, v)
+            p(c).edit().putStringSet("reqChecked", (checked + t.id).toList().takeLast(3000).toSet()).apply()
+            // a friendly chat with no request for the office: to the archive by itself (nothing deleted);
+            // a real request from the same person later opens a normal ticket
+            val friendly = !e.request || FRIENDLY.containsMatchIn(e.summary)
+            if (friendly && t.status == "new" && !e.urgent) {
+                Fs.updateTicket(c, t.id, mapOf("closeReason" to "שיחה חברית"))
+                Archive.queue(c, t, "שיחה חברית, בלי בקשה")
+            }
         } catch (_: Exception) {
         } finally { busy = false }
+    }
+
+    private val FRIENDLY = Regex("שיחה חברית|שיחה אישית|ללא בקשה|בלי בקשה|אין בקשה")
+
+    /** New tickets whose summary already says it is a friendly chat with no request: to the archive. */
+    fun sweepFriendly(c: Context, tickets: List<Fs.Ticket>): Int {
+        var n = 0
+        for (t in tickets) {
+            if (t.archived || t.status != "new" || t.urgent || !FRIENDLY.containsMatchIn(t.summary)) continue
+            Fs.updateTicket(c, t.id, mapOf("closeReason" to "שיחה חברית"))
+            if (Archive.queue(c, t, "שיחה חברית, בלי בקשה")) n++
+        }
+        return n
     }
 
     // ---------- once: tickets that opened before the smart filter ----------
