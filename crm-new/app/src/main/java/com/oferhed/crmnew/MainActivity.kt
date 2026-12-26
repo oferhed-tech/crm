@@ -49,6 +49,7 @@ class MainActivity : Activity() {
     private lateinit var inbox: LinearLayout
     private lateinit var warn: LinearLayout
     private lateinit var stabs: LinearLayout
+    private var stabsScroll: HorizontalScrollView? = null
     private lateinit var unclearBox: LinearLayout
     private lateinit var list: LinearLayout
     private lateinit var footer: TextView
@@ -93,9 +94,14 @@ class MainActivity : Activity() {
 
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(6)) }
         for ((k, l) in listOf("inbox" to "פניות", "tasks" to "משימות מנהל", "depts" to "מחלקות", "settings" to "הגדרות")) {
-            val v = TextView(this).apply { text = l; textSize = 14f; gravity = Gravity.CENTER; setOnClickListener { show(k) } }
+            val v = TextView(this).apply {
+                text = l; textSize = 14f; gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(4), 0, dp(4), 0)
+                // a long label shrinks to fit on one line instead of breaking in two
+                setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                setOnClickListener { show(k) }
+            }
             tabViews[k] = v
-            tabs.addView(v, LinearLayout.LayoutParams(0, dp(36), 1f).apply { if (k != "settings") marginEnd = dp(5) })
+            tabs.addView(v, LinearLayout.LayoutParams(0, dp(36), if (k == "tasks") 1.45f else 1f).apply { if (k != "settings") marginEnd = dp(5) })
         }
         root.addView(tabs)
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -160,7 +166,8 @@ class MainActivity : Activity() {
         }
         inbox.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         stabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        inbox.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(stabs) })
+        stabsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; layoutDirection = View.LAYOUT_DIRECTION_RTL; addView(stabs) }
+        inbox.addView(stabsScroll)
         inbox.addView(text(11f, color = Style.T.muted).apply {
             this.text = "דחוף קודם, ואחריו מה שמחכה הכי הרבה זמן. החלקה ימינה סוגרת, שמאלה מעבירה למחלקה."
             setPadding(0, dp(4), 0, dp(4))
@@ -207,6 +214,7 @@ class MainActivity : Activity() {
                 else render()
             }
             if (t != null) {
+                try { Enricher.sweepOnce(this, t) } catch (_: Exception) {}
                 try { Enricher.step(this, t) } catch (_: Exception) {}
                 try { SheetSync.maybe(this) } catch (_: Exception) {}
             }
@@ -236,6 +244,9 @@ class MainActivity : Activity() {
                 setOnClickListener { status = k; render() }
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         }
+        // the chosen status is always fully on screen ("חדשות" at the right edge was cut)
+        val chosen = stabs.getChildAt(Fs.STATUSES.indexOfFirst { it.first == status }.coerceAtLeast(0))
+        stabsScroll?.post { chosen?.let { it.requestRectangleOnScreen(android.graphics.Rect(-dp(8), 0, it.width + dp(8), it.height), true) } }
         list.removeAllViews()
         val items = shown()
         if (items.isEmpty()) list.addView(text(14f, color = Style.T.muted).apply {

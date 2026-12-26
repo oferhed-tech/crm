@@ -170,9 +170,16 @@ object Filter {
     private val REACTION = Regex("(הגיב|הגיבה|הגיב/ה|Reacted|reacted) .{1,4} (ל|to)")
     private val ONLY_EMOJI = Regex("^[\\p{So}\\p{Sk}\\p{Cs}\\u200d\\ufe0f\\s]+$")
 
-    private fun isNoise(t: String): Boolean {
+    /** "נשלחה תמונה", "נשלחו 4 תמונות" and the like, as the reader and some phones write a picture. */
+    private val SENT_MEDIA = Regex("^(נשלח|נשלחה|נשלחו)\\s+(\\d+\\s+)?(תמונה|תמונות|סרטון|סרטונים|קובץ|קבצים|סטיקר|הודעה קולית)$")
+    private val EDGE_EMOJI = Regex("^[\\p{So}\\p{Sk}\\p{Cs}\\u200d\\ufe0f\\s]+|[\\p{So}\\p{Sk}\\p{Cs}\\u200d\\ufe0f\\s]+$")
+
+    /** A greeting, a thanks, a reaction, or a picture with nothing else (also "📷 שבת שלום 🍷"). */
+    fun isNoise(t: String): Boolean {
         val x = WaListener.clean(t)
-        return x.isEmpty() || NOISE_LINE.matches(x) || MEDIA_ONLY.matches(x) || REACTION.containsMatchIn(x) || ONLY_EMOJI.matches(x)
+        if (x.isEmpty() || REACTION.containsMatchIn(x) || ONLY_EMOJI.matches(x) || MEDIA_ONLY.matches(x)) return true
+        val core = EDGE_EMOJI.replace(x, "").trim()
+        return core.isEmpty() || NOISE_LINE.matches(core) || MEDIA_ONLY.matches(core) || SENT_MEDIA.matches(core)
     }
 
     /** "request", "noise", "unclear", or "retry" (the AI could not be reached), with a short reason. */

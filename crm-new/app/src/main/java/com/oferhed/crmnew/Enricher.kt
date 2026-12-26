@@ -16,20 +16,44 @@ object Enricher {
         .filter { it.source != "הערה" && it.source != "שיחה" }
         .map { (if (Profile.isMe(c, it.sender)) "אני: " else "תושב: ") + Filter.mask(it.text) }
 
-    /** Call often; it does at most one ticket every 20 seconds, only with a Gemini key. */
+    /** Call often; it does at most one ticket every 12 seconds, only with a Gemini key. */
     fun step(c: Context, tickets: List<Fs.Ticket>) {
-        if (busy || !Ai.anyKey(c) || System.currentTimeMillis() - last < 20_000) return
+        if (busy || !Ai.anyKey(c) || System.currentTimeMillis() - last < 12_000) return
         val now = System.currentTimeMillis()
-        val t = tickets.firstOrNull { it.status != "closed" && it.count != it.sumCount && now - (failed[it.id] ?: 0) > 600_000 } ?: return
+        // also tickets from before version 17, which never counted their messages (count = sumCount = 0)
+        val t = tickets.firstOrNull { it.status != "closed" && (it.count != it.sumCount || it.summary.isBlank()) && now - (failed[it.id] ?: 0) > 600_000 } ?: return
         busy = true; last = now
         try {
             val msgs = Fs.ticketMessages(c, t.id) ?: return
             val e = Ai.enrich(c, texts(c, msgs)) ?: run { failed[t.id] = now; return }
             val v = HashMap<String, Any>()
-            v["summary"] = e.summary; v["urgent"] = e.urgent; v["sumCount"] = t.count; v["solved"] = e.solved
+            v["summary"] = e.summary.ifBlank { "-" }; v["urgent"] = e.urgent; v["sumCount"] = t.count; v["solved"] = e.solved
             if (!t.manual && e.div.isNotBlank()) { v["div"] = e.div; v["dep"] = e.dep }
             Fs.updateTicket(c, t.id, v)
         } catch (_: Exception) {
         } finally { busy = false }
+    }
+
+    // ---------- once: tickets that opened before the smart filter ----------
+
+    private fun p(c: Context) = c.getSharedPreferences("crmnew_filter", Context.MODE_PRIVATE)
+
+    /**
+     * Once per install: a new ticket whose resident wrote only pictures, greetings or thanks
+     * (opened before the filter existed) moves to "סגורות" with a note. Nothing is deleted,
+     * and it can be opened again from the ticket.
+     */
+    fun sweepOnce(c: Context, tickets: List<Fs.Ticket>) {
+        if (p(c).getBoolean("sweep23", false)) return
+        p(c).edit().putBoolean("sweep23", true).apply()
+        var moved = 0
+        for (t in tickets) {
+            if (t.status != "new" || t.manual) continue
+            val msgs = Fs.ticketMessages(c, t.id) ?: continue
+            val theirs = msgs.filter { it.source != "הערה" && it.source != "שיחה" && !Profile.isMe(c, it.sender) }.map { it.text }
+            if (theirs.isEmpty() || !theirs.all { Filter.isNoise(it) }) continue
+            if (Fs.updateTicket(c, t.id, mapOf("status" to "closed", "note" to "הועברה לסגורות כי היו בה רק תמונות או ברכות, מלפני הסינון. אפשר לפתוח שוב."))) moved++
+        }
+        if (moved > 0) WaListener.lastSeen = "$moved פניות של תמונות וברכות הועברו לסגורות"
     }
 }
