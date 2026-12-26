@@ -24,7 +24,7 @@ object Ai {
     /** Returns (verdict, why). "retry" when Gemini could not be reached. */
     fun judge(c: Context, sender: String, texts: List<String>): Pair<String, String> {
         val key = geminiKey(c)
-        val user = "שולח: $sender\nהודעות:\n" + texts.joinToString("\n") { "- " + it.take(1500) }
+        val user = "שולח: תושב\nהודעות:\n" + texts.joinToString("\n") { "- " + it.take(1500) }
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", RULES))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))

@@ -139,7 +139,29 @@ object Filter {
     // ---------- the judgment itself ----------
 
     private val ID = Regex("(?<!\\d)\\d{9}(?!\\d)")
-    fun mask(s: String) = ID.replace(s, "*********")
+    private val PHONE = Regex("(?<!\\d)(\\+?972[- ]?|0)(5\\d|[2-489]|7\\d)[- ]?\\d{3}[- ]?\\d{4}(?!\\d)")
+    private val STREET = Regex(
+        "(ב?(רחוב|רח['׳]|רח\\.|שדרות|שדר['׳]|שד['׳]|שד\\.|סמטת|סמ['׳]|דרך|כיכר|ככר|שכונת|שכ['׳]))\\s+[א-ת\"'׳״\\-]+(\\s+[א-ת\"'׳״\\-]+){0,3}(\\s*\\d{1,4}[א-ת]?)?")
+    private val NUMBERED = Regex("(?<![\\d])([א-ת][א-ת\"'׳״\\-]{1,20}(\\s+[א-ת][א-ת\"'׳״\\-]{1,20}){0,2})\\s+\\d{1,4}[א-ת]?(\\s*/\\s*\\d{1,4})?(?=[\\s,.]|$)")
+    private val NOT_STREET = setOf("בשעה", "שעה", "עד", "גיל", "בגיל", "בן", "בת", "יש", "עם", "תוך", "אחרי", "לפני", "כבר", "רק",
+        "מעל", "מתחת", "בערך", "כמעט", "לי", "לו", "לה", "לנו", "להם", "של", "שילמתי", "שילמנו", "מחיר", "סכום", "כיתה", "בכיתה", "מתוך", "פי")
+    private val UNIT = Regex("(דירה|דירת|קומה|כניסה|בניין|בנין|מספר בית|ת\\.?ד\\.?)\\s*[א-ת]?\\d{0,4}[א-ת]?")
+    private val EMAIL = Regex("[^\\s@]+@[^\\s@]+\\.[^\\s@]+")
+
+    /** Before anything goes to the AI: ID numbers, phone numbers, e-mails and addresses are hidden. */
+    fun mask(s: String): String {
+        var x = ID.replace(s, "*********")
+        x = PHONE.replace(x, "[טלפון]")
+        x = EMAIL.replace(x, "[מייל]")
+        x = STREET.replace(x, "[כתובת]")
+        x = UNIT.replace(x) { if (it.value.any { c -> c.isDigit() }) "[כתובת]" else it.value }
+        // "הרצל 10" / "בן גוריון 5/3": a Hebrew word or two followed by a house number
+        x = NUMBERED.replace(x) { m ->
+            val last = m.groupValues[1].split(" ").last()
+            if (last in NOT_STREET) m.value else "[כתובת]"
+        }
+        return x
+    }
 
     private val NOISE_LINE = Regex(
         "^(תודה( רבה)?|תודה לך|תודות|אוקי+|אוקיי|אוקי תודה|סבבה|בסדר|מעולה|יופי|אחלה|שבת שלום|בוקר טוב|ערב טוב|לילה טוב|שבוע טוב|חג שמח|" +
