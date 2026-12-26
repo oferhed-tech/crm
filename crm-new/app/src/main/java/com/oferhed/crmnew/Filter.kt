@@ -49,11 +49,11 @@ object Filter {
     fun familyKey(s: String): String = WaListener.clean(s).lowercase()
         .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
 
-    @Volatile private var phoneCache: Pair<String, Set<String>>? = null
+    private val phoneCache = HashMap<String, Pair<Long, Set<String>>>()
 
-    /** The phones saved in the contacts under exactly this name (needs the contacts permission). */
-    private fun phonesOf(c: Context, name: String): Set<String> {
-        phoneCache?.let { if (it.first == name) return it.second }
+    /** The phones saved in the contacts under exactly this name, last 9 digits (needs the contacts permission). */
+    fun phonesOf(c: Context, name: String): Set<String> {
+        synchronized(phoneCache) { phoneCache[name]?.let { if (System.currentTimeMillis() - it.first < 600_000) return it.second } }
         if (c.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return emptySet()
         val out = HashSet<String>()
         try {
@@ -63,7 +63,7 @@ object Filter {
                 while (cur.moveToNext()) cur.getString(0)?.filter { it.isDigit() }?.takeLast(9)?.takeIf { it.length == 9 }?.let { out.add(it) }
             }
         } catch (_: Exception) {}
-        phoneCache = name to out
+        synchronized(phoneCache) { if (phoneCache.size > 2000) phoneCache.clear(); phoneCache[name] = System.currentTimeMillis() to out }
         return out
     }
 
@@ -90,7 +90,7 @@ object Filter {
     /** Takes a name off the list, with the phones saved for it in the contacts. */
     fun removeFamily(c: Context, name: String) {
         setFamily(c, family(c) - name)
-        phoneCache = null
+        synchronized(phoneCache) { phoneCache.remove(name) }
         removeFamilyPhones(c, phonesOf(c, name))
     }
 
@@ -111,11 +111,13 @@ object Filter {
 
     /** Called for every real message from the notification listener. */
     @Synchronized
-    fun incoming(c: Context, sender: String, text: String, pkg: String, at: Long) {
-        if (isFamily(c, sender)) return
+    fun incoming(c: Context, sender: String, text: String, pkg: String, at: Long, phoneHint: String = "") {
+        if (isFamily(c, sender) || (phoneHint.isNotBlank() && isFamily(c, phoneHint))) return
         val idx = Fs.index(c)[WaListener.clean(sender)]
         // an open ticket: the message joins it at once
         if (idx != null && idx.status != "closed") { Fs.add(c, sender, text, pkg, at); return }
+        // the same phone number as an open ticket, even under another name: joins that ticket
+        openByPhone(c, sender, phoneHint)?.let { Fs.add(c, sender, text, pkg, at, it.id); return }
         // no ticket, or only a closed one: wait for the quiet time and judge (a closed one: same matter or new?)
         val all = load(c)
         val p = all.optJSONObject(sender) ?: JSONObject().put("sender", sender).put("pkg", pkg).put("msgs", JSONArray()).put("state", "wait")
@@ -128,6 +130,28 @@ object Filter {
         all.put(sender, p)
         store(c, all)
         schedule(c, System.currentTimeMillis() + QUIET_MS + 5_000)
+    }
+
+    private fun last9(s: String) = s.filter { it.isDigit() }.takeLast(9)
+
+    /**
+     * The open ticket with the same phone number as this sender: the number in the title (an unsaved
+     * number), the number WhatsApp passed along, or the number saved in the contacts under this name.
+     * Names are compared as they are; nothing about them is changed.
+     */
+    fun openByPhone(c: Context, sender: String, phoneHint: String = ""): Fs.Idx? {
+        val mine = HashSet<String>()
+        last9(WaListener.clean(sender)).takeIf { it.length == 9 && WaListener.clean(sender).count { ch -> ch.isDigit() } >= 9 }?.let { mine.add(it) }
+        last9(phoneHint).takeIf { it.length == 9 }?.let { mine.add(it) }
+        mine.addAll(phonesOf(c, WaListener.clean(sender)))
+        if (mine.isEmpty()) return null
+        val open = Fs.index(c).values.filter { it.status != "closed" }.distinctBy { it.id }
+        return open.filter { t ->
+            val tp = HashSet<String>()
+            last9(t.phone).takeIf { it.length == 9 }?.let { tp.add(it) }
+            if (tp.none { it in mine }) tp.addAll(phonesOf(c, t.name))
+            tp.any { it in mine }
+        }.maxByOrNull { it.updated }
     }
 
     private fun schedule(c: Context, at: Long) {
@@ -155,10 +179,11 @@ object Filter {
                     // someone who opened a ticket meanwhile (by share or ✓) just joins it
                     val idx = Fs.index(c)[WaListener.clean(sender)]
                     val hasOpen = idx != null && idx.status != "closed"
+                    val samePhone = if (hasOpen) null else openByPhone(c, sender)
                     val texts = texts(p)
-                    val (verdict, why) = if (hasOpen) "request" to "" else judge(c, sender, texts)
+                    val (verdict, why) = if (hasOpen || samePhone != null) "request" to "" else judge(c, sender, texts)
                     when (verdict) {
-                        "request" -> { if (hasOpen) open(c, p) else openOrNew(c, p, texts); all.remove(sender) }
+                        "request" -> { if (hasOpen) open(c, p) else if (samePhone != null) open(c, p, samePhone.id) else openOrNew(c, p, texts); all.remove(sender) }
                         "noise" -> all.remove(sender)
                         "retry" -> { p.put("last", now - QUIET_MS + 5 * 60_000L); next = minOf(next, now + 5 * 60_000L) }
                         else -> { p.put("state", "unclear").put("expire", now + UNCLEAR_MS).put("why", why) }

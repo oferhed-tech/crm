@@ -76,6 +76,8 @@ class WaListener : NotificationListenerService() {
             }
             val pkg = sbn.packageName
             val app = applicationContext
+            // the sender's number, when WhatsApp passes it (a "tel:" address on the message's person)
+            val hint = style?.messages?.lastOrNull()?.person?.let { p -> listOfNotNull(p.uri, p.key).firstOrNull { it.startsWith("tel:") }?.removePrefix("tel:") } ?: ""
             Thread {
                 for ((text, at) in messages) {
                     // a chat message comes as a messaging-style notification; the word checks are
@@ -88,7 +90,7 @@ class WaListener : NotificationListenerService() {
                             Filter.incoming(app, title, words, pkg, at)
                             try { Filter.process(app) } catch (_: Exception) {}
                         }) { lastSeen = title; continue }
-                    Filter.incoming(app, title, text, pkg, at)
+                    Filter.incoming(app, title, text, pkg, at, hint)
                     lastSeen = title
                 }
                 try { Filter.process(app) } catch (_: Exception) {}
