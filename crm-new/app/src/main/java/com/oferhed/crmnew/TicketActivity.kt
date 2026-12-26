@@ -65,7 +65,7 @@ class TicketActivity : Activity() {
             text = "העבר למחלקה"; textSize = 15f; typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             setTextColor(Style.T.text); setPadding(0, dp(13), 0, dp(13))
             background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Style.T.soft) }
-            setOnClickListener { t?.let { tk -> Dialogs.transfer(this, tk) { load() } } }
+            setOnClickListener { t?.let { tk -> Dialogs.transfer(this@TicketActivity, tk) { load() } } }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(bar)
         setContentView(root)
