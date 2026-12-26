@@ -93,12 +93,21 @@ object Dialogs {
     }
 
     private fun transferForm(a: Activity, t: Fs.Ticket, d: List<Fs.Dept>, preDept: String, done: () -> Unit) {
-        val withPeople = d.filter { it.contacts.any { c -> c.second.isNotBlank() } }
+        // every department is listed, also one without a contact yet, so the ticket's own department is the one chosen
+        val all = d
+        val withPeople = all.filter { it.contacts.any { c -> c.second.isNotBlank() } }
         if (withPeople.isEmpty()) {
-            Toast.makeText(a, "אין עדיין אנשי קשר עם טלפון במחלקות. אפשר להוסיף בלשונית מחלקות.", Toast.LENGTH_LONG).show(); return
+            Toast.makeText(a, "אין עדיין אנשי קשר עם טלפון במחלקות. אפשר להוסיף במחלקות שבשלוש הנקודות.", Toast.LENGTH_LONG).show(); return
         }
-        val want = preDept.ifEmpty { t.dep.ifEmpty { t.div } }
-        var dept = withPeople.firstOrNull { it.name == want } ?: withPeople.firstOrNull { want.isNotEmpty() && it.name.contains(want) } ?: withPeople[0]
+        fun norm(x: String) = WaListener.clean(x).replace("״", "\"").replace("׳", "'").trim()
+        val dep = norm(preDept.ifEmpty { t.dep }); val div = norm(t.div)
+        val byName = { n: String -> if (n.isEmpty()) null else all.firstOrNull { norm(it.name) == n } }
+        val divRec = byName(div)
+        val found = byName(dep)
+            ?: all.firstOrNull { dep.isNotEmpty() && divRec != null && it.parent == divRec.id && norm(it.name).contains(dep) }
+            ?: all.firstOrNull { dep.isNotEmpty() && norm(it.name).contains(dep) }
+            ?: divRec?.let { dv -> all.firstOrNull { it.parent == dv.id && it.contacts.any { c -> c.second.isNotBlank() } } ?: dv }
+        var dept = found ?: withPeople[0]
         var person = 0
         val form = box(a)
         val msg = EditText(a).apply {
@@ -110,10 +119,12 @@ object Dialogs {
         fun fillPeople() {
             peopleBox.removeAllViews(); person = 0
             val ppl = dept.contacts.filter { it.second.isNotBlank() }
-            peopleBox.addView(spinner(a, ppl.map { "${it.first} · ${it.second}" }, 0) { person = it })
+            if (ppl.isEmpty()) peopleBox.addView(TextView(a).apply { text = "למחלקה הזו אין עדיין איש קשר עם טלפון. מוסיפים במחלקות שבשלוש הנקודות."; textSize = 13f; setTextColor(Style.T.text) })
+            else peopleBox.addView(spinner(a, ppl.map { "${it.first} · ${it.second}" }, 0) { person = it })
         }
         form.addView(label(a, "מחלקה"))
-        form.addView(spinner(a, withPeople.map { it.name }, withPeople.indexOf(dept)) { dept = withPeople[it]; fillPeople() })
+        if (found == null) form.addView(TextView(a).apply { text = "לא מצאתי את המחלקה של הפנייה (${t.dep.ifEmpty { t.div }.ifEmpty { "בלי מחלקה" }}). בחר מהרשימה."; textSize = 12.5f; setTextColor(Style.T.muted) })
+        form.addView(spinner(a, all.map { if (it.contacts.any { c -> c.second.isNotBlank() }) it.name else it.name + " (אין איש קשר)" }, all.indexOf(dept)) { dept = all[it]; fillPeople() })
         form.addView(label(a, "למי"))
         form.addView(peopleBox)
         fillPeople()
@@ -132,7 +143,8 @@ object Dialogs {
         val dlg = AlertDialog.Builder(a, Style.dialogTheme()).setTitle("העברה למחלקה")
             .setView(ScrollView(a).apply { addView(form) })
             .setPositiveButton("פתח וואטסאפ") { _, _ ->
-                val c = dept.contacts.filter { it.second.isNotBlank() }.getOrNull(person) ?: return@setPositiveButton
+                val c = dept.contacts.filter { it.second.isNotBlank() }.getOrNull(person)
+                    ?: run { Toast.makeText(a, "אין איש קשר עם טלפון ב${dept.name}. מוסיפים במחלקות שבשלוש הנקודות.", Toast.LENGTH_LONG).show(); return@setPositiveButton }
                 Wa.open(a, c.second, msg.text.toString(), business = true)
                 Thread {
                     // the WhatsApp to the department has gone out; undo returns only the ticket to how it was
