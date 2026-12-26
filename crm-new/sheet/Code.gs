@@ -151,18 +151,14 @@ function screenChange(k, id, field, value) {
 
 /* ---------- Gmail, read directly ---------- */
 
-/** Gmail's own API, read only (scope gmail.readonly in appsscript.json). */
-function gmail_(path) {
-  var r = UrlFetchApp.fetch('https://gmail.googleapis.com/gmail/v1/users/me/' + path, {
-    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
-  if (r.getResponseCode() !== 200) throw new Error('Gmail ' + r.getResponseCode());
-  return JSON.parse(r.getContentText());
-}
-
+/** Gmail, read only: the built-in Gmail service (scope gmail.readonly in appsscript.json). */
 function text_(part) {
   if (!part) return '';
-  if (part.mimeType === 'text/plain' && part.body && part.body.data)
-    return Utilities.newBlob(Utilities.base64DecodeWebSafe(part.body.data)).getDataAsString('UTF-8');
+  if (part.mimeType === 'text/plain' && part.body && part.body.data) {
+    var d = part.body.data;
+    var bytes = (typeof d === 'string') ? Utilities.base64DecodeWebSafe(d) : d;
+    return Utilities.newBlob(bytes).getDataAsString('UTF-8');
+  }
   var out = '';
   (part.parts || []).forEach(function (p) { if (!out) out = text_(p); });
   return out;
@@ -174,14 +170,14 @@ function text_(part) {
 function newMails_() {
   var props = PropertiesService.getScriptProperties();
   var now = Math.floor(Date.now() / 1000);
-  var me = (gmail_('profile').emailAddress || '').toLowerCase();
+  var me = (Gmail.Users.getProfile('me').emailAddress || '').toLowerCase();
   var last = props.getProperty('LASTMAIL');
   if (!last) { props.setProperty('LASTMAIL', String(now)); return { me: me, mails: [], error: '' }; }
   var since = Number(last);
-  var list = gmail_('messages?maxResults=30&q=' + encodeURIComponent('in:inbox category:primary after:' + since));
+  var list = Gmail.Users.Messages.list('me', { maxResults: 30, q: 'in:inbox category:primary after:' + since });
   var out = [];
   (list.messages || []).forEach(function (x) {
-    var m = gmail_('messages/' + x.id + '?format=full');
+    var m = Gmail.Users.Messages.get('me', x.id, { format: 'full' });
     var at = Math.floor(Number(m.internalDate) / 1000);
     if (at <= since) return;
     var h = {};
