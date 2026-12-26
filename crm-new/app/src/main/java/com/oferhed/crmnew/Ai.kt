@@ -309,6 +309,26 @@ object Ai {
         }
     }
 
+    /**
+     * Someone whose ticket was closed writes again: is it the same matter, or a new one?
+     * "same", "new", or "new" when the answer is unclear (a new ticket is the safe default).
+     */
+    fun sameTopic(c: Context, summary: String, place: String, texts: List<String>): String {
+        if (!anyKey(c) || summary.isBlank()) return "new"
+        val system = who(c) + """
+לתושב הייתה פנייה שנסגרה. עכשיו הוא כתב שוב. האם ההודעות החדשות הן המשך של אותו נושא, או נושא אחר?
+"same": אותו עניין (עדכון, שאלה על אותה בעיה, הבעיה חזרה).
+"new": בקשה או בעיה אחרת.
+אם לא ברור, ענה "new".
+ענה ב-JSON בלבד: {"topic":"same|new"}"""
+        val user = "הפנייה שנסגרה: " + summary.take(400) + (if (place.isNotBlank()) " ($place)" else "") +
+            "\nההודעות החדשות:\n" + texts.joinToString("\n") { "- " + it.take(1200) }
+        return when (val r = ask(c, system, user, 40_000, "classify")) {
+            is Res.Ok -> if (r.j.optString("topic") == "same") "same" else "new"
+            else -> "new"
+        }
+    }
+
     // ---------- department, summary, urgency ----------
 
     data class Enrich(val div: String, val dep: String, val summary: String, val urgent: Boolean, val solved: Boolean)

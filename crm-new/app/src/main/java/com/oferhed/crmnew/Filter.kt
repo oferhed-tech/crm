@@ -39,10 +39,13 @@ object Filter {
     @Synchronized
     fun incoming(c: Context, sender: String, text: String, pkg: String, at: Long) {
         if (isFamily(c, sender)) return
-        val hasTicket = Fs.allTicketNames(c).any { WaListener.clean(it) == sender }
-        if (hasTicket) { Fs.add(c, sender, text, pkg, at); return }
+        val idx = Fs.index(c)[WaListener.clean(sender)]
+        // an open ticket: the message joins it at once
+        if (idx != null && idx.status != "closed") { Fs.add(c, sender, text, pkg, at); return }
+        // no ticket, or only a closed one: wait for the quiet time and judge (a closed one: same matter or new?)
         val all = load(c)
         val p = all.optJSONObject(sender) ?: JSONObject().put("sender", sender).put("pkg", pkg).put("msgs", JSONArray()).put("state", "wait")
+        if (idx != null) p.put("closed", idx.id)
         val msgs = p.getJSONArray("msgs")
         for (i in 0 until msgs.length()) { val m = msgs.getJSONObject(i); if (m.getString("t") == text && m.getLong("at") == at) return }
         msgs.put(JSONObject().put("t", text).put("at", at).put("pkg", pkg))
@@ -76,11 +79,12 @@ object Filter {
                     if (now < due) { next = minOf(next, due); continue }
                     if (isFamily(c, sender)) { all.remove(sender); continue }
                     // someone who opened a ticket meanwhile (by share or ✓) just joins it
-                    val hasTicket = Fs.allTicketNames(c).any { WaListener.clean(it) == sender }
+                    val idx = Fs.index(c)[WaListener.clean(sender)]
+                    val hasOpen = idx != null && idx.status != "closed"
                     val texts = texts(p)
-                    val (verdict, why) = if (hasTicket) "request" to "" else judge(c, sender, texts)
+                    val (verdict, why) = if (hasOpen) "request" to "" else judge(c, sender, texts)
                     when (verdict) {
-                        "request" -> { open(c, p); all.remove(sender) }
+                        "request" -> { if (hasOpen) open(c, p) else openOrNew(c, p, texts); all.remove(sender) }
                         "noise" -> all.remove(sender)
                         "retry" -> { p.put("last", now - QUIET_MS + 5 * 60_000L); next = minOf(next, now + 5 * 60_000L) }
                         else -> { p.put("state", "unclear").put("expire", now + UNCLEAR_MS).put("why", why) }
@@ -97,13 +101,27 @@ object Filter {
         return (0 until m.length()).map { m.getJSONObject(it).getString("t") }
     }
 
-    /** Opens the ticket: every waiting message goes to Firebase as usual. */
-    private fun open(c: Context, p: JSONObject) {
+    /** Opens the ticket: every waiting message goes to Firebase as usual (ticket: a new ticket's id, or the person's). */
+    private fun open(c: Context, p: JSONObject, ticket: String = "") {
         val m = p.getJSONArray("msgs")
         for (i in 0 until m.length()) {
             val x = m.getJSONObject(i)
-            Fs.add(c, p.getString("sender"), x.getString("t"), x.optString("pkg", p.optString("pkg")), x.getLong("at"))
+            Fs.add(c, p.getString("sender"), x.getString("t"), x.optString("pkg", p.optString("pkg")), x.getLong("at"), ticket)
         }
+    }
+
+    /**
+     * A request from someone whose ticket was closed: the same matter opens that ticket again,
+     * a new matter (or one the AI can't tell) opens a new ticket and the closed one stays closed.
+     */
+    private fun openOrNew(c: Context, p: JSONObject, texts: List<String>) {
+        val closed = p.optString("closed")
+        if (closed.isEmpty()) { open(c, p); return }
+        val old = Fs.ticket(c, closed)
+        val place = old?.let { it.div + (if (it.dep.isNotEmpty()) " · " + it.dep else "") } ?: ""
+        val topic = if (old == null) "new" else Ai.sameTopic(c, old.summary, place, texts.map { mask(it) })
+        if (topic == "same") open(c, p)
+        else open(c, p, Fs.sha(p.getString("sender") + "|" + System.currentTimeMillis()))
     }
 
     // ---------- the "לא ברור" list ----------
@@ -123,7 +141,7 @@ object Filter {
     /** ✓: open a ticket. */
     @Synchronized fun accept(c: Context, sender: String) {
         val all = load(c); val p = all.optJSONObject(sender) ?: return
-        open(c, p); all.remove(sender); store(c, all)
+        openOrNew(c, p, texts(p)); all.remove(sender); store(c, all)
     }
 
     /** ✗: not a request. */

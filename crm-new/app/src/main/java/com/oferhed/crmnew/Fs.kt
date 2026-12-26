@@ -112,9 +112,11 @@ object Fs {
     }
 
     /** Queue a message (kept on the phone until Firebase accepts it), then try to send all. */
-    fun add(c: Context, sender: String, text: String, pkg: String, at: Long) {
+    /** ticket: a ticket id to write to (a new ticket for the same person); empty = the person's ticket. */
+    fun add(c: Context, sender: String, text: String, pkg: String, at: Long, ticket: String = "") {
         val item = JSONObject().put("sender", sender).put("text", text).put("pkg", pkg).put("at", at)
             .put("id", sha("$pkg|$sender|$text|$at"))
+        if (ticket.isNotEmpty()) item.put("ticket", ticket)
         synchronized(this) {
             val arr = JSONArray(prefs(c).getString("queue", "[]"))
             arr.put(item)
@@ -178,7 +180,7 @@ object Fs {
         val at = m.getLong("at")
         val pkg = m.getString("pkg")
         val source = labelOf(pkg)
-        val ticketId = idFor(c, sender)
+        val ticketId = m.optString("ticket").ifEmpty { idFor(c, sender) }
         val old = statusOf(tok, ticketId)
         // a new message: a closed ticket opens again; a ticket waiting on the resident goes back to work
         val (status, note) = when (old) {
@@ -297,7 +299,7 @@ object Fs {
 
     // ---------- who a name belongs to ----------
 
-    data class Idx(val id: String, val name: String, val status: String, val phone: String)
+    data class Idx(val id: String, val name: String, val status: String, val phone: String, val updated: String = "")
 
     @Volatile private var index: Pair<Long, Map<String, Idx>>? = null
     fun dropIndex() { index = null }
@@ -308,7 +310,7 @@ object Fs {
         return try {
             val tok = token(c) ?: return emptyMap()
             val sel = JSONArray()
-            for (k in listOf("name", "aliases", "status", "phone")) sel.put(JSONObject().put("fieldPath", k))
+            for (k in listOf("name", "aliases", "status", "phone", "updatedAt")) sel.put(JSONObject().put("fieldPath", k))
             val q = JSONObject().put("structuredQuery", JSONObject()
                 .put("from", JSONArray().put(JSONObject().put("collectionId", "tickets")))
                 .put("select", JSONObject().put("fields", sel)).put("limit", 2000))
@@ -319,9 +321,17 @@ object Fs {
             for (i in 0 until arr.length()) {
                 val d = arr.getJSONObject(i).optJSONObject("document") ?: continue
                 val t = parseTicket(d)
-                val x = Idx(t.id, t.name, t.status, t.phone)
-                if (t.name.isNotBlank()) out[WaListener.clean(t.name)] = x
-                for (a in t.aliases) out[WaListener.clean(a)] = x
+                val x = Idx(t.id, t.name, t.status, t.phone, t.updated)
+                // one person can have several tickets (a new matter after one was closed):
+                // the open one wins, and among equals the newest
+                fun put(k: String) {
+                    val o = out[k]
+                    val better = o == null || (o.status == "closed" && x.status != "closed") ||
+                        ((o.status == "closed") == (x.status == "closed") && x.updated > o.updated)
+                    if (better) out[k] = x
+                }
+                if (t.name.isNotBlank()) put(WaListener.clean(t.name))
+                for (a in t.aliases) put(WaListener.clean(a))
             }
             index = System.currentTimeMillis() to out
             out
