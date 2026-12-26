@@ -314,7 +314,8 @@ class MainActivity : Activity() {
             val on = k == status
             val parts = SOURCES.drop(1).map { (key, icon, _) -> icon to mine.count { key in it.srcs } }.filter { it.second > 0 }
             // one source: just its icon next to the count (no second number); several: how many from each
-            val label = if (parts.isEmpty()) "$l  $n" else "$l  $n\n" + parts.joinToString(" · ") { "${it.first}${it.second}" }
+            // only the number on the chip; the source row below shows the split of the chosen chip
+            val label = "$l  $n"
             stabs.addView(TextView(this).apply {
                 text = label; gravity = Gravity.CENTER
                 textSize = 13f; setTextColor(if (on) Style.T.onAccent else Style.T.text)
