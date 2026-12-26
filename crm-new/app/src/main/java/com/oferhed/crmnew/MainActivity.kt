@@ -50,6 +50,10 @@ class MainActivity : Activity() {
     private lateinit var warn: LinearLayout
     private lateinit var stabs: LinearLayout
     private var stabsScroll: HorizontalScrollView? = null
+    private lateinit var summary: LinearLayout
+    private lateinit var big1: TextView
+    private lateinit var big2: TextView
+    private lateinit var unclearBtn: TextView
     private lateinit var unclearBox: LinearLayout
     private lateinit var list: LinearLayout
     private lateinit var footer: TextView
@@ -79,42 +83,70 @@ class MainActivity : Activity() {
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(26), dp(16), dp(10))
             setBackgroundColor(Style.T.bg)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
+        // the header: name, microphone and menu, and on the requests tab the big summary
+        val onHead = if (Style.T.dark) 0xFFFFFFFF.toInt() else Style.T.text
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(30), dp(18), dp(14))
+            background = if (Style.T.dark) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF0E1A2B.toInt(), 0xFF1A2F4D.toInt()))
+                else GradientDrawable().apply { setColor(Style.T.soft) }
+        }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        titles.addView(text(24f, true, Style.T.accent).apply { this.text = "המוקד שלי"; letterSpacing = 0.02f })
-        titles.addView(text(12f, color = Style.T.muted).apply { this.text = "כל הפניות במקום אחד" })
-        top.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(round("🎤") { listen() }, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(6) })
-        top.addView(round("⋮") { menu() }, LinearLayout.LayoutParams(dp(46), dp(46)))
-        root.addView(top)
+        top.addView(text(16f, true, Style.T.accent).apply { this.text = "המוקד שלי"; letterSpacing = 0.02f }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(round("🎤") { listen() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
+        top.addView(round("⋮") { menu() }, LinearLayout.LayoutParams(dp(40), dp(40)))
+        header.addView(top)
+        summary = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        big1 = text(22f, color = onHead).apply { setPadding(0, dp(8), 0, 0) }
+        big2 = text(28f, true, onHead)
+        summary.addView(big1); summary.addView(big2)
+        val acts = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, 0) }
+        acts.addView(TextView(this).apply {
+            this.text = "+ פנייה חדשה"; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            setTextColor(Style.T.onAccent); setPadding(0, dp(11), 0, dp(11))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Style.T.accent) }
+            setOnClickListener { newTicket() }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        unclearBtn = TextView(this).apply {
+            textSize = 15f; gravity = Gravity.CENTER; setTextColor(onHead); setPadding(0, dp(11), 0, dp(11))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(if (Style.T.dark) 0x1FFFFFFF else Style.T.surface); setStroke(dp(1), if (Style.T.dark) 0x33FFFFFF else Style.T.border) }
+            setOnClickListener { status = "new"; render() }
+        }
+        acts.addView(unclearBtn, LinearLayout.LayoutParams(0, -2, 1f))
+        summary.addView(acts)
+        header.addView(summary)
+        root.addView(header)
 
-        val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(6)) }
-        for ((k, l) in listOf("inbox" to "פניות", "tasks" to "משימות מנהל", "depts" to "מחלקות", "settings" to "הגדרות")) {
+        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), 0) }
+        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // the tabs, at the bottom
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(dp(6), dp(6), dp(6), dp(10))
+            background = GradientDrawable().apply { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
+        }
+        for ((k, l) in listOf("inbox" to "👥\nפניות", "tasks" to "📋\nמשימות מנהל", "depts" to "🏢\nמחלקות", "settings" to "⚙️\nהגדרות")) {
             val v = TextView(this).apply {
-                text = l; textSize = 14f; gravity = Gravity.CENTER; maxLines = 1; setPadding(dp(4), 0, dp(4), 0)
-                // a long label shrinks to fit on one line instead of breaking in two
-                setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                text = l; textSize = 12f; gravity = Gravity.CENTER; maxLines = 2; setPadding(dp(2), dp(5), dp(2), dp(5))
+                setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 setOnClickListener { show(k) }
             }
             tabViews[k] = v
-            tabs.addView(v, LinearLayout.LayoutParams(0, dp(36), if (k == "tasks") 1.45f else 1f).apply { if (k != "settings") marginEnd = dp(5) })
+            tabs.addView(v, LinearLayout.LayoutParams(0, dp(54), 1f).apply { marginEnd = dp(4) })
         }
         root.addView(tabs)
-        body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         buildInbox(); buildTasks(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
+        window.statusBarColor = if (Style.T.dark) 0xFF0E1A2B.toInt() else Style.T.soft
         val pr = getSharedPreferences("crmnew", MODE_PRIVATE)
         if (pr.getBoolean("openSettings", false)) { pr.edit().putBoolean("openSettings", false).apply(); show("settings") } else show("inbox")
     }
 
     private fun round(label: String, click: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 19f; gravity = Gravity.CENTER; setTextColor(Style.T.text)
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Style.T.soft) }
+        text = label; textSize = 18f; gravity = Gravity.CENTER; setTextColor(if (Style.T.dark) 0xFFFFFFFF.toInt() else Style.T.text)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (Style.T.dark) 0x1FFFFFFF else Style.T.surface) }
         setOnClickListener { click() }
     }
 
@@ -122,13 +154,11 @@ class MainActivity : Activity() {
         tab = k
         for ((key, v) in tabViews) {
             val on = key == k
-            v.setTextColor(if (on) Style.T.onAccent else Style.T.text)
+            v.setTextColor(if (on) Style.T.accent else Style.T.muted)
             v.typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-            v.background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                if (on) setColor(Style.T.accent) else { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
-            }
+            v.background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(if (on) Style.T.soft else 0) }
         }
+        summary.visibility = if (k == "inbox") View.VISIBLE else View.GONE
         body.removeAllViews()
         when (k) {
             "inbox" -> { body.addView(inbox, LinearLayout.LayoutParams(-1, -1)); refresh() }
@@ -169,7 +199,7 @@ class MainActivity : Activity() {
         stabsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; layoutDirection = View.LAYOUT_DIRECTION_RTL; addView(stabs) }
         inbox.addView(stabsScroll)
         inbox.addView(text(11f, color = Style.T.muted).apply {
-            this.text = "דחוף קודם, ואחריו מה שמחכה הכי הרבה זמן. החלקה ימינה סוגרת, שמאלה מעבירה למחלקה."
+            this.text = "דחוף קודם. החלקה ימינה: טופל · החלקה שמאלה: למחלקה"
             setPadding(0, dp(4), 0, dp(4))
         })
         val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -177,7 +207,6 @@ class MainActivity : Activity() {
         inner.addView(unclearBox)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inner.addView(list)
-        inner.addView(Button(this).apply { this.text = "+ פנייה חדשה"; setOnClickListener { newTicket() } })
         footer = text(11f, color = Style.T.muted).apply { setPadding(0, dp(6), 0, dp(6)) }
         inner.addView(footer)
         inbox.addView(ScrollView(this).apply { addView(inner) }, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -208,6 +237,10 @@ class MainActivity : Activity() {
             ui.post {
                 showUnclear(unclear, waitingN)
                 if (t != null) all = t
+                val waiting = all.count { it.status == "new" || it.status == "work" }
+                big1.text = "$waiting אנשים מחכים"
+                big2.text = "${all.count { it.status != "closed" }} פניות פתוחות"
+                unclearBtn.text = "לא ברור · ${unclear.size}"
                 footer.text = listOf(Fs.lastStatus, if (pend > 0) "ממתינות בטלפון: $pend" else "",
                     if (SheetSync.on(this)) SheetSync.lastNote else "", ScreenReader.lastNote).filter { it.isNotBlank() }.joinToString(" · ")
                 if (t == null && all.isEmpty()) { list.removeAllViews(); list.addView(text(14f, color = Style.T.muted).apply { this.text = "אין חיבור כרגע." }) }
@@ -259,35 +292,62 @@ class MainActivity : Activity() {
 
     private fun ticketCard(t: Fs.Ticket): View {
         val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(11))
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(12), dp(12), dp(12))
             background = GradientDrawable().apply { cornerRadius = dp(16).toFloat(); setStroke(dp(1), if (t.urgent) Style.GOLD else Style.T.border); setColor(Style.T.surface) }
         }
-        // the name and the division on one line
+        // a bar in the status color on the right edge, the first letter, then name, summary and details
+        card.addView(View(this).apply { background = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setColor(Style.statusColor(t.status)) } },
+            LinearLayout.LayoutParams(dp(4), dp(52)).apply { marginEnd = dp(8) })
+        card.addView(TextView(this).apply {
+            text = t.name.trim().firstOrNull { it.isLetterOrDigit() }?.toString() ?: "#"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER; setTextColor(Style.T.accent)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Style.T.soft) }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) })
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         r1.addView(text(16f, true).apply { this.text = t.name; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(0, -2, 1f))
         if (t.urgent) r1.addView(TextView(this).apply {
-            text = "דחוף"; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Style.ON_GOLD); setPadding(dp(9), dp(2), dp(9), dp(2))
+            text = "דחוף"; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Style.ON_GOLD); setPadding(dp(8), dp(1), dp(8), dp(1))
             background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.GOLD) }
-        }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
-        r1.addView(TextView(this).apply {
+        })
+        body.addView(r1)
+        body.addView(text(14f, color = Style.T.sub).apply {
+            this.text = t.summary.takeIf { it.isNotBlank() && it != "-" } ?: t.lastText
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, dp(3), 0, dp(4))
+        })
+        val r3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        r3.addView(TextView(this).apply {
             val none = t.div.isEmpty()
             text = if (none) "בלי מחלקה" else t.div + (if (t.dep.isEmpty()) "" else " · ${t.dep}")
-            textSize = 11f; maxLines = 1; setTextColor(if (none) Style.T.muted else Style.T.text); setPadding(dp(9), dp(2), dp(9), dp(2))
+            textSize = 11f; maxLines = 1; setTextColor(if (none) Style.T.muted else Style.T.text); setPadding(dp(8), dp(1), dp(8), dp(1))
             background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); if (none) setStroke(dp(1), Style.T.border) else setColor(Style.T.soft) }
         })
-        card.addView(r1)
-        // one short line: the summary, or the last message until there is one
-        card.addView(text(14f, color = Style.T.sub).apply {
-            this.text = t.summary.takeIf { it.isNotBlank() && it != "-" } ?: t.lastText
-            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(0, dp(5), 0, dp(5))
-        })
-        val icons = t.srcs.mapNotNull { when (it) { "wa" -> "וואטסאפ"; "mail" -> "מייל"; else -> null } }
-        val meta = (listOf(ago(t.hours())) + icons + (if (t.calls > 0) listOf("📞 ${t.calls}") else emptyList()) +
-            (if (t.stale) listOf("שבוע בלי תזוזה") else emptyList())).joinToString("  ·  ")
-        card.addView(text(11f, color = Style.T.muted).apply { this.text = meta; maxLines = 1 })
+        val meta = (listOf(ago(t.hours())) + (if (t.calls > 0) listOf("📞 ${t.calls}") else emptyList()) +
+            (if (t.stale) listOf("שבוע בלי תזוזה") else emptyList())).joinToString(" · ")
+        r3.addView(text(11f, color = Style.T.muted).apply { this.text = "  $meta"; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(r3)
+        card.addView(body, LinearLayout.LayoutParams(0, -2, 1f))
+        // one button: opens the conversation where the request came from
+        val src = when { "wa" in t.srcs -> "wa"; "mail" in t.srcs -> "mail"; "call" in t.srcs -> "call"; else -> "wa" }
+        card.addView(TextView(this).apply {
+            text = when (src) { "mail" -> "✉"; "call" -> "📞"; else -> "💬" }; textSize = 17f; gravity = Gravity.CENTER; setTextColor(0xFFFFFFFF.toInt())
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(when (src) { "mail" -> 0xFFD9483B.toInt(); "call" -> 0xFF7B61C9.toInt(); else -> 0xFF25A35A.toInt() }) }
+            setOnClickListener { openSource(t, src) }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(8) })
         swipe(card, t)
         return card
+    }
+
+    /** The card's one button. WhatsApp and the dialer open with nothing sent; a mail opens from the ticket. */
+    private fun openSource(t: Fs.Ticket, src: String) {
+        val phone = t.phone.ifBlank { Wa.phoneOf(this, t.name) }
+        when (src) {
+            "call" -> if (phone.isNotBlank()) startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + phone.filter { it.isDigit() || it == '+' })))
+                      else Toast.makeText(this, "אין מספר טלפון לפנייה הזאת", Toast.LENGTH_SHORT).show()
+            "mail" -> startActivity(Intent(this, TicketActivity::class.java).putExtra("id", t.id).putExtra("action", "mail"))
+            else -> Wa.open(this, phone, "", business = !t.source.contains("וואטסאפ") || t.source.contains("עסקי"))
+        }
     }
 
     /** Right: close. Left: transfer to a department. A light tap opens the ticket. */
@@ -317,10 +377,10 @@ class MainActivity : Activity() {
 
     private fun closeTicket(t: Fs.Ticket) {
         Thread {
-            val ok = Fs.updateTicket(this, t.id, mapOf("status" to "closed", "note" to "נסגרה בהחלקה"))
+            val ok = Fs.updateTicket(this, t.id, mapOf("status" to "closed", "note" to "סומנה כטופל"))
             ui.post {
-                Toast.makeText(this, if (ok) "הפנייה של ${t.name} נסגרה. אפשר לפתוח שוב מלשונית סגורות." else "לא נשמר", Toast.LENGTH_LONG).show()
-                refresh()
+                if (ok) Dialogs.howClosed(this, t) { refresh() }
+                else { Toast.makeText(this, "לא נשמר", Toast.LENGTH_LONG).show(); refresh() }
             }
         }.start()
     }

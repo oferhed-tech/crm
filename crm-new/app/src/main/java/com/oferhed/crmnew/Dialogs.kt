@@ -22,6 +22,15 @@ import java.util.Locale
 /** Dialogs shared by the list and the ticket screen. Nothing in them sends anything by itself. */
 object Dialogs {
     private val ui = Handler(Looper.getMainLooper())
+
+    /** After "טופל": an optional word on how it was closed, kept as a note. Skipping is fine. */
+    fun howClosed(a: Activity, t: Fs.Ticket, done: () -> Unit) {
+        val items = arrayOf("נפתר", "הופנה", "לא רלוונטי")
+        AlertDialog.Builder(a, Style.dialogTheme()).setTitle("טופל. איך נסגר?")
+            .setItems(items) { _, i -> Thread { Fs.addNote(a, t.id, "איך נסגר: " + items[i]); ui.post { done() } }.start() }
+            .setNegativeButton("דלג") { _, _ -> done() }
+            .setOnCancelListener { done() }.show()
+    }
     private fun dp(a: Activity, v: Int) = (v * a.resources.displayMetrics.density).toInt()
     private fun hhmm() = SimpleDateFormat("HH:mm", Locale.US).format(Date())
 

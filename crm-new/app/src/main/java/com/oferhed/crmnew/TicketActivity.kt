@@ -53,6 +53,21 @@ class TicketActivity : Activity() {
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll = ScrollView(this).apply { addView(list) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        // only two buttons; everything else is in the ⋮ menu
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(4)) }
+        bar.addView(TextView(this).apply {
+            text = "✓ טופל"; textSize = 16f; typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            setTextColor(Style.T.onAccent); setPadding(0, dp(13), 0, dp(13))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Style.T.accent) }
+            setOnClickListener { done() }
+        }, LinearLayout.LayoutParams(0, -2, 1.3f).apply { marginEnd = dp(8) })
+        bar.addView(TextView(this).apply {
+            text = "העבר למחלקה"; textSize = 15f; typeface = android.graphics.Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            setTextColor(Style.T.text); setPadding(0, dp(13), 0, dp(13))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Style.T.soft) }
+            setOnClickListener { t?.let { tk -> Dialogs.transfer(this, tk) { load() } } }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(bar)
         setContentView(root)
         head.addView(text(14f, color = Style.T.muted).apply { this.text = "טוען..." })
         load()
@@ -66,6 +81,7 @@ class TicketActivity : Activity() {
                 if (tk == null) { head.removeAllViews(); head.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור, או שהפנייה אוחדה עם אחרת." }); return@post }
                 t = tk; msgs = m ?: emptyList()
                 showHead(tk); showMsgs(m)
+                if (intent.getStringExtra("action") == "mail") { intent.removeExtra("action"); openMail() }
             }
         }.start()
     }
@@ -81,23 +97,16 @@ class TicketActivity : Activity() {
         head.removeAllViews()
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         top.addView(text(21f, true).apply { this.text = tk.name }, LinearLayout.LayoutParams(0, -2, 1f))
-        val keys = Fs.STATUSES.map { it.first }
-        top.addView(Spinner(this).apply {
-            adapter = ArrayAdapter(this@TicketActivity, android.R.layout.simple_spinner_dropdown_item, keys.map { Fs.ONE[it] })
-            setSelection(keys.indexOf(tk.status).coerceAtLeast(0))
-            var first = true
-            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, x: Long) {
-                    if (first) { first = false; return }
-                    if (keys[pos] == tk.status) return
-                    setStatus(keys[pos], "שינית ל\"${Fs.ONE[keys[pos]]}\"")
-                }
-                override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
-            }
-        })
+        top.addView(TextView(this).apply {
+            text = "⋮"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Style.T.text)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Style.T.soft) }
+            setOnClickListener { more(tk) }
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
         head.addView(top)
 
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(4)) }
+        chips.addView(chip("● " + (Fs.ONE[tk.status] ?: tk.status), color = Style.statusColor(tk.status)) { statusMenu(tk) })
+        chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
         chips.addView(chip((if (tk.div.isEmpty()) "בלי מחלקה" else tk.div + (if (tk.dep.isEmpty()) "" else " · ${tk.dep}")) + " ✎") {
             Dialogs.classify(this, tk) { load() } })
         chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
@@ -122,19 +131,6 @@ class TicketActivity : Activity() {
             head.addView(ask, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(4) })
         }
 
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(4)) }
-        fun row(vararg b: Pair<String, () -> Unit>) {
-            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            b.forEachIndexed { i, (l, f) ->
-                r.addView(Button(this).apply { this.text = l; setOnClickListener { f() } },
-                    LinearLayout.LayoutParams(0, -2, 1f).apply { if (i < b.size - 1) marginEnd = dp(6) })
-            }
-            grid.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        }
-        row("פתח צ'אט" to { openChat("") }, "פתח מייל" to { openMail() })
-        row("העבר למחלקה" to { Dialogs.transfer(this, tk) { load() } }, "טיוטת תשובה" to { withPhone { p -> Dialogs.draft(this, tk, p) { load() } } })
-        row("הערה" to { Dialogs.note(this, tk) { load() } }, "תזכורת" to { Dialogs.reminder(this, tk) { load() } }, "עוד" to { more(tk) })
-        head.addView(grid)
         Style.paint(head, resources.displayMetrics.density)
     }
 
@@ -145,15 +141,39 @@ class TicketActivity : Activity() {
     }
 
     private fun more(tk: Fs.Ticket) {
-        val items = arrayOf("איחוד עם פנייה אחרת (אותו אדם)", "ייצוא השיחה לאקסל", "מספר טלפון", "הוספה למשפחה וחברים")
+        val items = arrayOf("פתיחת הצ'אט", "פתיחת המייל", "טיוטת תשובה", "הערה", "תזכורת", "שינוי סטטוס",
+            "איחוד עם פנייה אחרת (אותו אדם)", "ייצוא השיחה לאקסל", "מספר טלפון", "הוספה למשפחה וחברים")
         AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
             when (i) {
-                0 -> Dialogs.merge(this, tk) { load() }
-                1 -> Export.person(this, tk, msgs)
-                2 -> Dialogs.phone(this, tk) { load() }
-                3 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
+                0 -> openChat("")
+                1 -> openMail()
+                2 -> withPhone { p -> Dialogs.draft(this, tk, p) { load() } }
+                3 -> Dialogs.note(this, tk) { load() }
+                4 -> Dialogs.reminder(this, tk) { load() }
+                5 -> statusMenu(tk)
+                6 -> Dialogs.merge(this, tk) { load() }
+                7 -> Export.person(this, tk, msgs)
+                8 -> Dialogs.phone(this, tk) { load() }
+                9 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
             }
         }.show()
+    }
+
+    private fun statusMenu(tk: Fs.Ticket) {
+        val keys = Fs.STATUSES.map { it.first }
+        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("סטטוס")
+            .setSingleChoiceItems(keys.map { Fs.ONE[it] }.toTypedArray(), keys.indexOf(tk.status)) { d, i ->
+                d.dismiss(); if (keys[i] != tk.status) setStatus(keys[i], "שינית ל\"${Fs.ONE[keys[i]]}\"")
+            }.show()
+    }
+
+    /** "טופל": closed, then an optional word on how. */
+    private fun done() {
+        val tk = t ?: return
+        Thread {
+            val ok = Fs.updateTicket(this, tk.id, mapOf("status" to "closed", "note" to "סומנה כטופל"))
+            ui.post { if (ok) Dialogs.howClosed(this, tk) { load() } else Toast.makeText(this, "לא נשמר", Toast.LENGTH_SHORT).show() }
+        }.start()
     }
 
     private fun setStatus(s: String, why: String) {
