@@ -182,6 +182,13 @@ object Filter {
                     val samePhone = if (hasOpen) null else openByPhone(c, sender)
                     val texts = texts(p)
                     val (verdict, why) = if (hasOpen || samePhone != null) "request" to "" else judge(c, sender, texts)
+                    // a mail: the line in Settings tells what became of it after the quiet time
+                    if (Fs.kindOf(p.optString("pkg")) == "mail") MailLog.note(c, "מייל מ-$sender: " + when (verdict) {
+                        "request" -> "נפתחה פנייה"
+                        "noise" -> "נבדק, לא נמצאה בקשה, לא נפתחה פנייה"
+                        "retry" -> "הבדיקה לא הצליחה, ינסה שוב בעוד 5 דקות"
+                        else -> "לא ברור, נכנס לרשימת \"לא ברור\""
+                    })
                     when (verdict) {
                         "request" -> { if (hasOpen) open(c, p) else if (samePhone != null) open(c, p, samePhone.id) else openOrNew(c, p, texts); all.remove(sender) }
                         "noise" -> all.remove(sender)

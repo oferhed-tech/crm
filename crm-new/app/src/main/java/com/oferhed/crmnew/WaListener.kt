@@ -137,7 +137,7 @@ class WaListener : NotificationListenerService() {
             if (Filter.isFamily(app, sender)) { MailLog.note(app, "$appName מ-$sender: משפחה וחברים, לא נקלט"); return@Thread }
             if (Profile.isManager(app, sender, account)) { Tasks.fromManager(app, text, "mail", sender); MailLog.note(app, "$appName מ-$sender: נכנס למשימות מנהל"); return@Thread }
             Filter.incoming(app, sender, "מייל: " + text.take(3000), pkg, at)
-            MailLog.note(app, "$appName מ-$sender: נקלט")
+            MailLog.note(app, "$appName מ-$sender: התקבל. אם אין לו פנייה פתוחה, הוא נבדק אחרי 10 דקות שקט")
             try { Filter.process(app) } catch (_: Exception) {}
         }.start()
     }
