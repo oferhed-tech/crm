@@ -19,5 +19,16 @@ object MailLog {
         val old = (p(c).getString("raw", "") ?: "").split("\n").filter { it.isNotBlank() }
         p(c).edit().putString("raw", (listOf("$stamp · $what") + old).take(4).joinToString("\n")).apply()
     }
+    /** The apps that sent the phone a notification lately (names only, newest first): shows whether Outlook's reach the app at all. */
+    fun seen(c: Context, pkg: String) {
+        val old = (p(c).getString("seen", "") ?: "").split(",").filter { it.isNotBlank() && it != pkg }
+        p(c).edit().putString("seen", (listOf(pkg) + old).take(8).joinToString(",")).apply()
+    }
+    fun seenApps(c: Context): String {
+        val pm = c.packageManager
+        return (p(c).getString("seen", "") ?: "").split(",").filter { it.isNotBlank() }.joinToString(", ") { pkg ->
+            try { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() } catch (_: Exception) { pkg }
+        }
+    }
     fun rawLines(c: Context): String = p(c).getString("raw", "") ?: ""
 }

@@ -14,6 +14,9 @@ class WaListener : NotificationListenerService() {
     companion object {
         val PACKAGES = setOf("com.whatsapp.w4b", "com.whatsapp")
         val MAIL = setOf(Profile.GMAIL, Profile.OUTLOOK)
+        /** Work mail apps other than Gmail: Outlook (any build), Samsung Email, Microsoft's other mail apps. */
+        fun workMail(p: String) = p == Profile.OUTLOOK || p.contains("outlook", true) || p.startsWith("com.samsung.android.email") ||
+            p.startsWith("com.microsoft.") && p.contains("mail", true)
         val DIALERS = setOf("com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer",
             "com.android.server.telecom", "com.android.phone", "com.samsung.android.incallui")
         private val MISSED = Regex("שלא נענ|לא נענ|missed call", RegexOption.IGNORE_CASE)
@@ -49,10 +52,11 @@ class WaListener : NotificationListenerService() {
             SheetSync.bg(applicationContext)
             CallRecs.scan(applicationContext)
             val n = sbn.notification ?: return
+            MailLog.seen(applicationContext, sbn.packageName)
             if (sbn.packageName in DIALERS) { call(sbn, n); return }
-            if (sbn.packageName in MAIL) {
+            if (sbn.packageName in MAIL || workMail(sbn.packageName)) {
                 val ex0 = n.extras
-                MailLog.raw(applicationContext, (if (sbn.packageName == Profile.OUTLOOK) "אאוטלוק" else "ג'ימייל") +
+                MailLog.raw(applicationContext, (if (sbn.packageName == Profile.GMAIL) "ג'ימייל" else "אאוטלוק") +
                     (if (sbn.user?.hashCode() != android.os.Process.myUserHandle().hashCode()) " (פרופיל עבודה)" else "") +
                     " · כותרת: " + clean(ex0?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()).take(40) +
                     " · חשבון: " + ex0?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty().take(40) +
@@ -114,19 +118,20 @@ class WaListener : NotificationListenerService() {
         val ex = n.extras ?: return
         val sender = clean(ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return)
         val app = applicationContext
-        val appName = if (sbn.packageName == Profile.OUTLOOK) "אאוטלוק" else "ג'ימייל"
+        val gmail = sbn.packageName == Profile.GMAIL
+        val appName = if (gmail) "ג'ימייל" else "אאוטלוק"
         if (sender.isEmpty() || COUNT_TITLE.containsMatchIn(sender) || sender in setOf("Gmail", "Outlook")) {
             if (sender.isNotEmpty()) MailLog.note(app, "$appName: דילגתי על התראה מסכמת (\"$sender\")"); return
         }
         val account = ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
         // Outlook works like WhatsApp: every mail notification comes in, whatever account it names
-        val box = Profile.boxFor(app, sbn.packageName, account)
-        if (box == null && sbn.packageName != Profile.OUTLOOK) { MailLog.note(app, "$appName מ-$sender: דילגתי, התיבה לא מוגדרת באפליקציה"); return }
+        val box = if (gmail) Profile.boxFor(app, sbn.packageName, account) else null
+        if (box == null && gmail) { MailLog.note(app, "$appName מ-$sender: דילגתי, התיבה לא מוגדרת באפליקציה"); return }
         // Gmail read directly: the notice only says a mail came, the script brings it in full
         if (box != null && SheetSync.gmailLive(app, box)) { SheetSync.bg(app, soon = true); MailLog.note(app, "$appName מ-$sender: ייקלט ישירות דרך הגיליון"); return }
         val text = clean((ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty())
         if (text.isEmpty()) { MailLog.note(app, "$appName מ-$sender: דילגתי, אין טקסט בהתראה"); return }
-        val pkg = sbn.packageName
+        val pkg = if (gmail) Profile.GMAIL else Profile.OUTLOOK
         val at = sbn.postTime
         Thread {
             if (Filter.isFamily(app, sender)) { MailLog.note(app, "$appName מ-$sender: משפחה וחברים, לא נקלט"); return@Thread }

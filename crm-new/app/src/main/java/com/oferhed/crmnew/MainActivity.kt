@@ -314,11 +314,7 @@ class MainActivity : Activity() {
             val on = k == status
             val parts = SOURCES.drop(1).map { (key, icon, _) -> icon to mine.count { key in it.srcs } }.filter { it.second > 0 }
             // one source: just its icon next to the count (no second number); several: how many from each
-            val label = when {
-                parts.isEmpty() -> "$l  $n"
-                parts.size == 1 -> "$l  $n ${parts[0].first}"
-                else -> "$l  $n\n" + parts.joinToString(" · ") { "${it.first}${it.second}" }
-            }
+            val label = if (parts.isEmpty()) "$l  $n" else "$l  $n\n" + parts.joinToString(" · ") { "${it.first}${it.second}" }
             stabs.addView(TextView(this).apply {
                 text = label; gravity = Gravity.CENTER
                 textSize = 13f; setTextColor(if (on) Style.T.onAccent else Style.T.text)
@@ -1117,6 +1113,7 @@ class MainActivity : Activity() {
 
         inner.addView(h("תיבות מייל"))
         inner.addView(small("מייל אחרון: " + MailLog.last(this).ifBlank { "עוד לא הגיע מייל מאז ההתקנה" }))
+        inner.addView(small("אפליקציות ששלחו התראות לאחרונה: " + MailLog.seenApps(this).ifBlank { "עוד אין" }))
         inner.addView(small("התראות אחרונות מאפליקציות המייל: " + MailLog.rawLines(this).ifBlank { "לא הגיעה אף התראה מאאוטלוק או מג'ימייל. כנראה ההתראות של אאוטלוק כבויות, או שאאוטלוק בפרופיל עבודה שחוסם אפליקציות אחרות." }))
         inner.addView(small("אאוטלוק: כל מייל שמגיע בהתראה נקלט, בלי קשר לכתובת. ג'ימייל: לפי התיבה שהגדרת."))
         inner.addView(small("ג'ימייל נקרא ישירות כשהחלון לגיליון מחובר (\"מחובר\"). אם החיבור נופל, התיבה עוברת לבד לקריאה מההתראות ומהמסך (\"דרך התראות\"), בלי שצריך לעשות כלום. אאוטלוק נקרא מההתראות ומהמסך."))

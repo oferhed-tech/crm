@@ -93,7 +93,8 @@ object Meetings {
         return out
     }
 
-    private val FOCUS = Regex("התמקדות|מיקוד|ריכוז|focus|viva insights|insights", RegexOption.IGNORE_CASE)
+    // "זמן התמקדות", "זמן להתמקדות", "Focus time", "Focus", Viva Insights blocks
+    private val FOCUS = Regex("התמקדות|זמן מיקוד|זמן ריכוז|focus time|^\\W*focus\\W*$|viva insights", RegexOption.IGNORE_CASE)
 
     private fun words(s: String) = WaListener.clean(s).split(' ').filter { it.length >= 2 }
 
