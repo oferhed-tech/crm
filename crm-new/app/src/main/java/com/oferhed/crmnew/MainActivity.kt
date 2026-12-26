@@ -264,6 +264,7 @@ class MainActivity : Activity() {
                 try { Enricher.sweepOnce(this, t) } catch (_: Exception) {}
                 try { Enricher.step(this, t) } catch (_: Exception) {}
                 try { SheetSync.maybe(this) } catch (_: Exception) {}
+                try { if (Filter.familySweep(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
                 try { if (Archive.step(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
             }
         }.start()
@@ -1180,7 +1181,7 @@ class MainActivity : Activity() {
         for (n in f) {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             r.addView(text(14f).apply { this.text = n }, LinearLayout.LayoutParams(0, -2, 1f))
-            r.addView(btn("הסרה") { Filter.setFamily(this, Filter.family(this) - n); drawFamily() })
+            r.addView(btn("הסרה") { Thread { Filter.removeFamily(this, n); ui.post { drawFamily() } }.start() })
             famBox.addView(r)
         }
         Style.paint(famBox, resources.displayMetrics.density)
@@ -1227,9 +1228,20 @@ class MainActivity : Activity() {
             8 -> {
                 val uri = data?.data ?: return
                 try {
-                    contentResolver.query(uri, arrayOf(ContactsContract.Contacts.DISPLAY_NAME), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) { Filter.setFamily(this, Filter.family(this) + (c.getString(0) ?: "")); drawFamily()
-                            Toast.makeText(this, "נוסף. אפשר להוסיף עוד.", Toast.LENGTH_SHORT).show() }
+                    contentResolver.query(uri, arrayOf(ContactsContract.Contacts.DISPLAY_NAME, ContactsContract.Contacts._ID), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            Filter.setFamily(this, Filter.family(this) + (c.getString(0) ?: ""))
+                            val cid = c.getString(1)
+                            if (cid != null && checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) try {
+                                val ph = ArrayList<String>()
+                                contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID + "=?", arrayOf(cid), null)?.use { p -> while (p.moveToNext()) p.getString(0)?.let { ph.add(it) } }
+                                Filter.addFamilyPhones(this, ph)
+                            } catch (_: Exception) {}
+                            drawFamily()
+                            Toast.makeText(this, "נוסף. אפשר להוסיף עוד.", Toast.LENGTH_SHORT).show()
+                            refresh()
+                        }
                     }
                 } catch (_: Exception) {}
             }

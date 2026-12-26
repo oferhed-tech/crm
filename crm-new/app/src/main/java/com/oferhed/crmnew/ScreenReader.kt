@@ -75,6 +75,7 @@ class ScreenReader : AccessibilityService() {
         while (told.size > 3000) told.remove(told.first())
         val app = applicationContext
         Thread {
+            if (Filter.isFamily(app, name)) { lastNote = "$name: משפחה וחברים, לא נשמר"; return@Thread }
             // only someone who already has a ticket
             val idx = Fs.index(app)[name]
                 ?: run { lastNote = "$name: אין לו פנייה, לא נשמר"; return@Thread }
@@ -128,6 +129,7 @@ class ScreenReader : AccessibilityService() {
                 cleanShown.any { it == c || it.startsWith("$c <") || it.startsWith("$c ‏<") } } ?: return@Thread
             val idx = names[hit]!!
             val person = idx.name
+            if (Filter.isFamily(app, person)) return@Thread
             mailsDone.add(key)
             val have = Fs.ticketTexts(app, idx.id) ?: return@Thread
             val text = "מייל: " + body.take(6000)

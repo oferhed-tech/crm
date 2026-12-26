@@ -54,6 +54,13 @@ object Archive {
             else "הפנייה נסגרה, ותעבור לארכיון אחרי שהגיליון ישמור אותה"
     }
 
+    /** Closes a ticket and marks it for the archive; it moves once the Sheet has it. */
+    fun queue(c: Context, t: Fs.Ticket, reason: String): Boolean {
+        val ok = Fs.updateTicket(c, t.id, mapOf("status" to "closed", "note" to "עברה לארכיון: $reason"))
+        if (ok) prefs(c).edit().putBoolean("ask_${t.id}", true).apply()
+        return ok
+    }
+
     /** Takes a ticket back out of the archive, as "בטיפול". */
     fun restore(c: Context, t: Fs.Ticket): Boolean {
         forget(c, t.id)

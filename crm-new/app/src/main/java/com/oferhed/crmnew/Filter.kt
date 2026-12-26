@@ -31,7 +31,81 @@ object Filter {
 
     fun family(c: Context): Set<String> = prefs(c).getStringSet("family", emptySet()) ?: emptySet()
     fun setFamily(c: Context, names: Set<String>) = prefs(c).edit().putStringSet("family", names.map { WaListener.clean(it) }.filter { it.isNotEmpty() }.toSet()).apply()
-    fun isFamily(c: Context, sender: String) = WaListener.clean(sender) in family(c)
+    /** Phone numbers of family and friends (last 9 digits), from the contacts picked. */
+    fun familyPhones(c: Context): Set<String> = prefs(c).getStringSet("familyPhones", emptySet()) ?: emptySet()
+    fun addFamilyPhones(c: Context, phones: Collection<String>) {
+        val add = phones.map { it.filter { ch -> ch.isDigit() }.takeLast(9) }.filter { it.length == 9 }
+        if (add.isNotEmpty()) prefs(c).edit().putStringSet("familyPhones", familyPhones(c) + add).apply()
+    }
+    fun removeFamilyPhones(c: Context, phones: Collection<String>) {
+        val rm = phones.map { it.filter { ch -> ch.isDigit() }.takeLast(9) }.toSet()
+        prefs(c).edit().putStringSet("familyPhones", familyPhones(c) - rm).apply()
+    }
+
+    /**
+     * Only for comparing names with the family list: no emoji, @, marks or extra spaces, any case.
+     * Names are never stored or shown this way, and normal intake does not use it.
+     */
+    fun familyKey(s: String): String = WaListener.clean(s).lowercase()
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+    @Volatile private var phoneCache: Pair<String, Set<String>>? = null
+
+    /** The phones saved in the contacts under exactly this name (needs the contacts permission). */
+    private fun phonesOf(c: Context, name: String): Set<String> {
+        phoneCache?.let { if (it.first == name) return it.second }
+        if (c.checkSelfPermission(android.Manifest.permission.READ_CONTACTS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return emptySet()
+        val out = HashSet<String>()
+        try {
+            c.contentResolver.query(android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER),
+                android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + "=?", arrayOf(name), null)?.use { cur ->
+                while (cur.moveToNext()) cur.getString(0)?.filter { it.isDigit() }?.takeLast(9)?.takeIf { it.length == 9 }?.let { out.add(it) }
+            }
+        } catch (_: Exception) {}
+        phoneCache = name to out
+        return out
+    }
+
+    /**
+     * Family and friends: the same name once emoji, @ and marks are left out, or the same phone number.
+     * A group's title like "קבוצה: שם" is checked by the sender's part too.
+     */
+    fun isFamily(c: Context, sender: String): Boolean {
+        val names = family(c); val phones = familyPhones(c)
+        if (names.isEmpty() && phones.isEmpty()) return false
+        val keys = names.map { familyKey(it) }.filter { it.isNotEmpty() }.toSet()
+        val raw = WaListener.clean(sender)
+        val parts = listOf(raw) + (if (raw.contains(": ")) listOf(raw.substringAfterLast(": "), raw.substringBefore(": ")) else emptyList())
+        for (p in parts) {
+            val k = familyKey(p)
+            if (k.isNotEmpty() && k in keys) return true
+            val d = p.filter { it.isDigit() }
+            if (d.length >= 9 && d.takeLast(9) in phones) return true
+        }
+        if (phones.isNotEmpty() && phonesOf(c, raw).any { it in phones }) return true
+        return false
+    }
+
+    /** Takes a name off the list, with the phones saved for it in the contacts. */
+    fun removeFamily(c: Context, name: String) {
+        setFamily(c, family(c) - name)
+        phoneCache = null
+        removeFamilyPhones(c, phonesOf(c, name))
+    }
+
+    /** Open tickets of family and friends go to the archive (closed, nothing deleted). Returns how many. */
+    fun familySweep(c: Context, tickets: List<Fs.Ticket>): Int {
+        if (family(c).isEmpty() && familyPhones(c).isEmpty()) return 0
+        var n = 0
+        for (t in tickets) {
+            if (t.archived || t.status == "closed") continue
+            val ph = t.phone.filter { it.isDigit() }
+            val fam = isFamily(c, t.name) || t.aliases.any { isFamily(c, it) } || (ph.length >= 9 && ph.takeLast(9) in familyPhones(c))
+            if (fam && Archive.queue(c, t, "משפחה וחברים")) n++
+        }
+        return n
+    }
 
     // ---------- intake ----------
 
