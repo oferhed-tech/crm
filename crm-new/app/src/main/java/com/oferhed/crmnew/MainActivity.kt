@@ -282,9 +282,9 @@ class MainActivity : Activity() {
                 }
             })
             card.addView(top)
-            val who = listOf(k.contact, k.phone).filter { it.isNotBlank() }.joinToString(" · ")
+            val who = k.contacts.map { (n, p) -> listOf(n, p).filter { it.isNotBlank() }.joinToString(" · ") }.filter { it.isNotEmpty() }
             card.addView(text(13f, color = if (who.isEmpty()) Style.T.warn else Style.T.sub).apply {
-                this.text = if (who.isEmpty()) "חסר איש קשר: לחץ להוספה" else who
+                this.text = if (who.isEmpty()) "חסר איש קשר: לחץ להוספה" else who.joinToString("\n")
             })
             card.addView(text(12f, color = Style.T.muted).apply { this.text = "מעקב אחרי ${k.days} ימים" })
             deptList.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -304,33 +304,56 @@ class MainActivity : Activity() {
     /** Add (d == null) or edit a department: name, contact, phone, follow-up days, automatic reminder. */
     private fun editDept(d: Fs.Dept?) {
         val name = field("למשל: חינוך", d?.name ?: "")
-        val contact = field("שם איש הקשר", d?.contact ?: "")
-        val phone = field("05X-XXXXXXX", d?.phone ?: "", InputType.TYPE_CLASS_PHONE)
         val days = field("3", (d?.days ?: 3).toString(), InputType.TYPE_CLASS_NUMBER)
         val auto = Switch(this).apply {
-            text = "תזכורת אוטומטית לאיש הקשר אחרי מספר הימים"
+            text = "תזכורת אוטומטית לאנשי הקשר אחרי מספר הימים"
             isChecked = d?.auto ?: false
             setPadding(0, dp(10), 0, 0)
         }
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            addView(label("מחלקה")); addView(name)
-            addView(label("איש קשר")); addView(contact)
-            addView(label("טלפון")); addView(phone)
-            addView(Button(this@MainActivity).apply {
-                text = "בחירה מאנשי הקשר בטלפון"
-                isAllCaps = false
+        // each contact: name, phone, pick from the phone's contacts, remove
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val fields = ArrayList<Pair<EditText, EditText>>()
+        fun addRow(n: String, p: String) {
+            val cn = field("שם איש הקשר", n)
+            val cp = field("05X-XXXXXXX", p, InputType.TYPE_CLASS_PHONE)
+            val pair = cn to cp
+            fields.add(pair)
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setStroke(dp(1), Style.T.border) }
+            }
+            box.addView(cn); box.addView(cp)
+            val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            btns.addView(Button(this).apply {
+                text = "מאנשי הקשר"
                 setOnClickListener {
-                    pickTarget = contact to phone
+                    pickTarget = pair
                     try {
                         startActivityForResult(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI), 7)
                     } catch (e: Exception) {
                         Toast.makeText(this@MainActivity, "לא נפתחו אנשי הקשר", Toast.LENGTH_SHORT).show()
                     }
                 }
-            })
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+            btns.addView(Button(this).apply {
+                text = "הסרה"
+                setOnClickListener { fields.remove(pair); rows.removeView(box) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            box.addView(btns)
+            rows.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            Style.paint(box, resources.displayMetrics.density)
+        }
+        (d?.contacts ?: emptyList()).forEach { (n, p) -> addRow(n, p) }
+        if (fields.isEmpty()) addRow("", "")
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), 0)
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            addView(label("שם המחלקה")); addView(name)
+            addView(label("אנשי קשר"))
+            addView(rows)
+            addView(Button(this@MainActivity).apply { text = "+ איש קשר נוסף"; setOnClickListener { addRow("", "") } })
             addView(label("כמה ימים לחכות לתשובה לפני תזכורת")); addView(days)
             addView(auto)
         }
@@ -346,8 +369,10 @@ class MainActivity : Activity() {
                 val n = name.text.toString().trim()
                 if (n.isEmpty()) { name.error = "צריך שם מחלקה"; return@setOnClickListener }
                 val dd = days.text.toString().toIntOrNull()?.coerceIn(1, 60) ?: 3
-                val nd = Fs.Dept(d?.id ?: Fs.newId(), n, contact.text.toString().trim(), phone.text.toString().trim(),
-                    dd, auto.isChecked, d?.order ?: ((depts.maxOfOrNull { it.order } ?: 0) + 1))
+                val list = fields.map { (a, b) -> a.text.toString().trim() to b.text.toString().trim() }
+                    .filter { it.first.isNotEmpty() || it.second.isNotEmpty() }
+                val nd = Fs.Dept(d?.id ?: Fs.newId(), n, list.firstOrNull()?.first ?: "", list.firstOrNull()?.second ?: "",
+                    dd, auto.isChecked, d?.order ?: ((depts.maxOfOrNull { it.order } ?: 0) + 1), list)
                 Thread {
                     val ok = Fs.saveDept(this, nd)
                     ui.post {

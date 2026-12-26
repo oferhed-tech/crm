@@ -196,7 +196,8 @@ object Fs {
 
     data class Dept(
         val id: String, val name: String, val contact: String, val phone: String,
-        val days: Int, val auto: Boolean, val order: Int
+        val days: Int, val auto: Boolean, val order: Int,
+        val contacts: List<Pair<String, String>> = if (contact.isBlank() && phone.isBlank()) emptyList() else listOf(contact to phone)
     )
 
     /** The departments of the current CRM's "מחלקות" tab (without אישי / לא רלוונטי / אחר). */
@@ -210,7 +211,12 @@ object Fs {
     private val ADDED_V2 = listOf("לשכה")
 
     private fun deptFields(d: Dept) = JSONObject()
-        .put("name", str(d.name)).put("contact", str(d.contact)).put("phone", str(d.phone))
+        .put("name", str(d.name))
+        // the first contact stays in contact/phone too, for anything that reads only one
+        .put("contact", str(d.contacts.firstOrNull()?.first ?: "")).put("phone", str(d.contacts.firstOrNull()?.second ?: ""))
+        .put("contacts", JSONObject().put("arrayValue", JSONObject().put("values", JSONArray().apply {
+            d.contacts.forEach { (n, p) -> put(JSONObject().put("mapValue", JSONObject().put("fields", JSONObject().put("name", str(n)).put("phone", str(p))))) }
+        })))
         .put("days", JSONObject().put("integerValue", d.days.toString()))
         .put("auto", JSONObject().put("booleanValue", d.auto))
         .put("order", JSONObject().put("integerValue", d.order.toString()))
@@ -230,8 +236,13 @@ object Fs {
                 val f = d.getJSONObject("fields")
                 fun s(k: String) = f.optJSONObject(k)?.optString("stringValue") ?: ""
                 fun n(k: String) = f.optJSONObject(k)?.optString("integerValue")?.toIntOrNull() ?: 0
+                val list = f.optJSONObject("contacts")?.optJSONObject("arrayValue")?.optJSONArray("values")
+                val contacts = if (list != null) (0 until list.length()).mapNotNull { k ->
+                    val m = list.getJSONObject(k).optJSONObject("mapValue")?.optJSONObject("fields") ?: return@mapNotNull null
+                    (m.optJSONObject("name")?.optString("stringValue") ?: "") to (m.optJSONObject("phone")?.optString("stringValue") ?: "")
+                } else if (s("contact").isBlank() && s("phone").isBlank()) emptyList() else listOf(s("contact") to s("phone"))
                 out.add(Dept(d.getString("name").substringAfterLast('/'), s("name"), s("contact"), s("phone"),
-                    n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order")))
+                    n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order"), contacts))
             }
             if (out.isNotEmpty() && !prefs(c).getBoolean("seededV2", false)) {
                 val writes = JSONArray()
