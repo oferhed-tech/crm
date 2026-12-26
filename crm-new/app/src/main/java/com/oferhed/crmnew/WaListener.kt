@@ -50,7 +50,15 @@ class WaListener : NotificationListenerService() {
             CallRecs.scan(applicationContext)
             val n = sbn.notification ?: return
             if (sbn.packageName in DIALERS) { call(sbn, n); return }
-            if (sbn.packageName in MAIL) { mail(sbn, n); return }
+            if (sbn.packageName in MAIL) {
+                val ex0 = n.extras
+                MailLog.raw(applicationContext, (if (sbn.packageName == Profile.OUTLOOK) "אאוטלוק" else "ג'ימייל") +
+                    (if (sbn.user?.hashCode() != android.os.Process.myUserHandle().hashCode()) " (פרופיל עבודה)" else "") +
+                    " · כותרת: " + clean(ex0?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()).take(40) +
+                    " · חשבון: " + ex0?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty().take(40) +
+                    (if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) " · סיכום קבוצה" else ""))
+                mail(sbn, n); return
+            }
             if (sbn.packageName !in PACKAGES) return
             if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
             if (n.flags and Notification.FLAG_ONGOING_EVENT != 0) return

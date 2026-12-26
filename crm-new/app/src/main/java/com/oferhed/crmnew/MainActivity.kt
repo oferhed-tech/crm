@@ -312,9 +312,15 @@ class MainActivity : Activity() {
             val mine = all.filter { it.status == k && !it.archived }
             val n = mine.size
             val on = k == status
-            val split = SOURCES.drop(1).map { (key, icon, _) -> icon to mine.count { key in it.srcs } }.filter { it.second > 0 }.joinToString(" · ") { "${it.first}${it.second}" }
+            val parts = SOURCES.drop(1).map { (key, icon, _) -> icon to mine.count { key in it.srcs } }.filter { it.second > 0 }
+            // one source: just its icon next to the count (no second number); several: how many from each
+            val label = when {
+                parts.isEmpty() -> "$l  $n"
+                parts.size == 1 -> "$l  $n ${parts[0].first}"
+                else -> "$l  $n\n" + parts.joinToString(" · ") { "${it.first}${it.second}" }
+            }
             stabs.addView(TextView(this).apply {
-                text = if (split.isEmpty()) "$l  $n" else "$l  $n\n$split"; gravity = Gravity.CENTER
+                text = label; gravity = Gravity.CENTER
                 textSize = 13f; setTextColor(if (on) Style.T.onAccent else Style.T.text)
                 if (on) typeface = Typeface.DEFAULT_BOLD
                 setPadding(dp(12), dp(6), dp(12), dp(6))
@@ -1111,6 +1117,7 @@ class MainActivity : Activity() {
 
         inner.addView(h("תיבות מייל"))
         inner.addView(small("מייל אחרון: " + MailLog.last(this).ifBlank { "עוד לא הגיע מייל מאז ההתקנה" }))
+        inner.addView(small("התראות אחרונות מאפליקציות המייל: " + MailLog.rawLines(this).ifBlank { "לא הגיעה אף התראה מאאוטלוק או מג'ימייל. כנראה ההתראות של אאוטלוק כבויות, או שאאוטלוק בפרופיל עבודה שחוסם אפליקציות אחרות." }))
         inner.addView(small("אאוטלוק: כל מייל שמגיע בהתראה נקלט, בלי קשר לכתובת. ג'ימייל: לפי התיבה שהגדרת."))
         inner.addView(small("ג'ימייל נקרא ישירות כשהחלון לגיליון מחובר (\"מחובר\"). אם החיבור נופל, התיבה עוברת לבד לקריאה מההתראות ומהמסך (\"דרך התראות\"), בלי שצריך לעשות כלום. אאוטלוק נקרא מההתראות ומהמסך."))
         val boxes = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

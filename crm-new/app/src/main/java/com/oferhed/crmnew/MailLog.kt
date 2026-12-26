@@ -12,4 +12,12 @@ object MailLog {
         p(c).edit().putString("last", SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date()) + " · " + what.take(160)).apply()
     }
     fun last(c: Context): String = p(c).getString("last", "") ?: ""
+
+    /** The last mail-app notifications as they arrived, before any check (newest first, up to 4). */
+    fun raw(c: Context, what: String) {
+        val stamp = SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date())
+        val old = (p(c).getString("raw", "") ?: "").split("\n").filter { it.isNotBlank() }
+        p(c).edit().putString("raw", (listOf("$stamp · $what") + old).take(4).joinToString("\n")).apply()
+    }
+    fun rawLines(c: Context): String = p(c).getString("raw", "") ?: ""
 }

@@ -75,13 +75,15 @@ object Meetings {
             ContentUris.appendId(b, from); ContentUris.appendId(b, to)
             c.contentResolver.query(b.build(), arrayOf(CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.TITLE,
                     CalendarContract.Instances.BEGIN, CalendarContract.Instances.END, CalendarContract.Instances.EVENT_LOCATION,
-                    CalendarContract.Instances.CALENDAR_ID, CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.STATUS),
+                    CalendarContract.Instances.CALENDAR_ID, CalendarContract.Instances.ALL_DAY, CalendarContract.Instances.STATUS,
+                    CalendarContract.Instances.DESCRIPTION),
                 null, null, CalendarContract.Instances.BEGIN + " ASC")?.use { cur ->
                 while (cur.moveToNext()) {
                     if (cals.isNotEmpty() && cur.getLong(5) !in cals) continue
                     if (cur.getInt(6) == 1) continue // all-day items are not meetings
                     if (cur.getInt(7) == CalendarContract.Instances.STATUS_CANCELED) continue
-                    if (FOCUS.containsMatchIn(cur.getString(1) ?: "")) continue // focus time is not a meeting
+                    // focus time (Outlook / Viva Insights) is not a meeting: by its title, or a description that names it
+                    if (FOCUS.containsMatchIn(cur.getString(1) ?: "") || Regex("viva insights|focus time|זמן מיקוד|זמן התמקדות", RegexOption.IGNORE_CASE).containsMatchIn((cur.getString(8) ?: "").take(2000))) continue
                     val ev = cur.getLong(0)
                     val (names, mails) = people(c, ev)
                     out.add(Meeting(ev, cur.getString(1) ?: "(בלי כותרת)", cur.getLong(2), cur.getLong(3), cur.getString(4) ?: "", names, mails))
@@ -91,7 +93,7 @@ object Meetings {
         return out
     }
 
-    private val FOCUS = Regex("זמן התמקדות|זמן ריכוז|focus time|^focus$", RegexOption.IGNORE_CASE)
+    private val FOCUS = Regex("התמקדות|מיקוד|ריכוז|focus|viva insights|insights", RegexOption.IGNORE_CASE)
 
     private fun words(s: String) = WaListener.clean(s).split(' ').filter { it.length >= 2 }
 
