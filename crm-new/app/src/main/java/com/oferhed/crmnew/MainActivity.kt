@@ -323,7 +323,8 @@ class MainActivity : Activity() {
             textSize = 11f; maxLines = 1; setTextColor(if (none) Style.T.muted else Style.T.text); setPadding(dp(8), dp(1), dp(8), dp(1))
             background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); if (none) setStroke(dp(1), Style.T.border) else setColor(Style.T.soft) }
         })
-        val meta = (listOf(ago(t.hours())) + (if (t.calls > 0) listOf("📞 ${t.calls}") else emptyList()) +
+        val meta = (listOf(ago(t.hours())) + (if (t.prev.isNotEmpty()) listOf("↩ הייתה פנייה קודמת") else emptyList()) +
+            (if (t.calls > 0) listOf("📞 ${t.calls}") else emptyList()) +
             (if (t.stale) listOf("שבוע בלי תזוזה") else emptyList())).joinToString(" · ")
         r3.addView(text(11f, color = Style.T.muted).apply { this.text = "  $meta"; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
         body.addView(r3)
@@ -863,6 +864,12 @@ class MainActivity : Activity() {
         inner.addView(boxes)
         inner.addView(btn("חיבור ג'ימייל מהטלפון") { Boxes.chooseGmail(this) })
         inner.addView(btn("+ תיבה אחרת (בהקלדה)") { addBox { drawBoxes() } })
+
+        inner.addView(h("פנייה שנסגרה"))
+        inner.addView(small("אם התושב כותב שוב בתוך מספר הימים הזה על אותו נושא, הפנייה נפתחת מחדש. נושא אחר, או אחרי הזמן הזה, פותח פנייה חדשה עם קישור לקודמת."))
+        val rd = edit("ימים", Filter.reopenDays(this).toString(), InputType.TYPE_CLASS_NUMBER)
+        inner.addView(rd)
+        inner.addView(btn("שמירה") { Filter.setReopenDays(this, rd.text.toString().toIntOrNull() ?: 7); saved() })
 
         inner.addView(h("סגנון"))
         val styles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }

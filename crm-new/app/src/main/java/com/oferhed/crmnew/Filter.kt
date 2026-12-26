@@ -110,18 +110,38 @@ object Filter {
         }
     }
 
+    // ---------- someone whose ticket was closed writes again ----------
+
+    /** How many days after closing a ticket can open again on the same matter (Settings). */
+    fun reopenDays(c: Context) = prefs(c).getInt("reopenDays", 7)
+    fun setReopenDays(c: Context, d: Int) = prefs(c).edit().putInt("reopenDays", d.coerceIn(0, 365)).apply()
+
+    private fun ms(iso: String): Long = try {
+        val f = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.US); f.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        f.parse(iso.take(19))!!.time
+    } catch (e: Exception) { 0L }
+
     /**
-     * A request from someone whose ticket was closed: the same matter opens that ticket again,
-     * a new matter (or one the AI can't tell) opens a new ticket and the closed one stays closed.
+     * Within the reopen window, the same matter opens the closed ticket again. A different matter,
+     * one the AI can't tell, or any message after the window opens a new ticket that shows
+     * "הייתה לו פנייה קודמת בנושא ..." with a link to the old one. The old one stays closed.
      */
     private fun openOrNew(c: Context, p: JSONObject, texts: List<String>) {
         val closed = p.optString("closed")
         if (closed.isEmpty()) { open(c, p); return }
         val old = Fs.ticket(c, closed)
+        if (old != null && old.status != "closed") { open(c, p); return }
+        val inWindow = old != null && System.currentTimeMillis() - ms(old.updated) <= reopenDays(c) * 86_400_000L
         val place = old?.let { it.div + (if (it.dep.isNotEmpty()) " · " + it.dep else "") } ?: ""
-        val topic = if (old == null) "new" else Ai.sameTopic(c, old.summary, place, texts.map { mask(it) })
-        if (topic == "same") open(c, p)
-        else open(c, p, Fs.sha(p.getString("sender") + "|" + System.currentTimeMillis()))
+        val topic = if (inWindow) Ai.sameTopic(c, old!!.summary, place, texts.map { mask(it) }) else "new"
+        if (topic == "same") { open(c, p); return }
+        val about = old?.summary?.takeIf { it.isNotBlank() && it != "-" } ?: place.ifBlank { old?.lastText?.take(60) ?: "" }
+        val id = Fs.sha(p.getString("sender") + "|" + System.currentTimeMillis())
+        val m = p.getJSONArray("msgs")
+        for (i in 0 until m.length()) {
+            val x = m.getJSONObject(i)
+            Fs.add(c, p.getString("sender"), x.getString("t"), x.optString("pkg", p.optString("pkg")), x.getLong("at"), id, closed, about)
+        }
     }
 
     // ---------- the "לא ברור" list ----------

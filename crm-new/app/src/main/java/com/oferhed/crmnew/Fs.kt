@@ -113,10 +113,11 @@ object Fs {
 
     /** Queue a message (kept on the phone until Firebase accepts it), then try to send all. */
     /** ticket: a ticket id to write to (a new ticket for the same person); empty = the person's ticket. */
-    fun add(c: Context, sender: String, text: String, pkg: String, at: Long, ticket: String = "") {
+    fun add(c: Context, sender: String, text: String, pkg: String, at: Long, ticket: String = "", prev: String = "", prevAbout: String = "") {
         val item = JSONObject().put("sender", sender).put("text", text).put("pkg", pkg).put("at", at)
             .put("id", sha("$pkg|$sender|$text|$at"))
         if (ticket.isNotEmpty()) item.put("ticket", ticket)
+        if (prev.isNotEmpty()) item.put("prev", prev).put("prevAbout", prevAbout)
         synchronized(this) {
             val arr = JSONArray(prefs(c).getString("queue", "[]"))
             arr.put(item)
@@ -198,6 +199,9 @@ object Fs {
             .put("updatedAt", JSONObject().put("timestampValue", ts(at)))
         val mask = JSONArray().put("lastText").put("source").put("status").put("updatedAt")
         if (old == null) { ticketFields.put("name", str(sender)); mask.put("name") }
+        if (old == null && m.optString("prev").isNotEmpty()) {
+            ticketFields.put("prev", str(m.getString("prev"))).put("prevAbout", str(m.optString("prevAbout"))); mask.put("prev").put("prevAbout")
+        }
         if (note.isNotEmpty()) { ticketFields.put("note", str(note)); mask.put("note") }
         val writes = JSONArray()
             .put(JSONObject()
@@ -222,7 +226,9 @@ object Fs {
         val id: String, val name: String, val lastText: String, val source: String, val count: Long, val updated: String,
         val status: String, val div: String, val dep: String, val summary: String, val urgent: Boolean,
         val phone: String, val aliases: List<String>, val note: String, val sumCount: Long, val srcs: List<String>,
-        val manual: Boolean, val calls: Long, val solved: Boolean = false
+        val manual: Boolean, val calls: Long, val solved: Boolean = false,
+        /** A new matter of someone who had a ticket before: that ticket's id and what it was about. */
+        val prev: String = "", val prevAbout: String = ""
     ) {
         /** Hours since anything moved on this ticket. */
         fun hours(): Long = try {
@@ -243,7 +249,7 @@ object Fs {
         }
         return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText"), s("source"), n("count"),
             f.optJSONObject("updatedAt")?.optString("timestampValue") ?: "", normStatus(s("status")), s("div"), s("dep"),
-            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"))
+            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"))
     }
 
     /** Tickets, the latest first. Null when Firebase can't be read. */

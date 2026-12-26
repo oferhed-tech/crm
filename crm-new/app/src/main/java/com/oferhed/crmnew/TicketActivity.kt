@@ -117,6 +117,10 @@ class TicketActivity : Activity() {
         head.addView(android.widget.HorizontalScrollView(this).apply { addView(chips) })
 
         if (tk.summary.isNotBlank()) head.addView(text(14f, color = Style.T.sub).apply { this.text = tk.summary; setPadding(0, dp(2), 0, dp(4)) })
+        if (tk.prev.isNotEmpty()) head.addView(note("↩ הייתה לו פנייה קודמת" + (if (tk.prevAbout.isNotBlank()) " בנושא: " + tk.prevAbout else "") + ". לחיצה פותחת אותה.").apply {
+            setTextColor(Style.T.accent)
+            setOnClickListener { startActivity(android.content.Intent(this@TicketActivity, TicketActivity::class.java).putExtra("id", tk.prev)) }
+        })
         if (tk.aliases.isNotEmpty()) head.addView(note("גם בשם: " + tk.aliases.joinToString(", ") + ". הכול בפנייה אחת."))
         if (tk.note.isNotBlank()) head.addView(note(tk.note))
         if (tk.calls > 0) head.addView(note("📞 ${tk.calls} שיחות שלא נענו נרשמו כאן"))
