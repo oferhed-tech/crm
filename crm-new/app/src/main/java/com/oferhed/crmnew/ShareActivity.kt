@@ -30,25 +30,27 @@ class ShareActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun text(size: Float, bold: Boolean = false, color: Int = 0xFF111111.toInt()) = TextView(this).apply {
+    private fun text(size: Float, bold: Boolean = false, color: Int = Style.T.text) = TextView(this).apply {
         textSize = size; setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+        if (bold) typeface = Style.title()
         textDirection = View.TEXT_DIRECTION_RTL
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Style.apply(this, true)
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(20), dp(20), dp(16))
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Style.T.bg)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             minimumWidth = dp(300)
         }
         root.addView(text(20f, true).apply { this.text = "שיתוף ל-CRM" })
-        val info = text(14f, color = 0xFF566074.toInt()).apply { this.text = "קורא את הצ'אט..."; setPadding(0, dp(6), 0, dp(6)) }
+        val info = text(14f, color = Style.T.muted).apply { this.text = "קורא את הצ'אט..."; setPadding(0, dp(6), 0, dp(6)) }
         root.addView(info)
         setContentView(root)
+        Style.paint(root, resources.displayMetrics.density)
 
         Thread {
             val (title, body) = readShare(intent)
@@ -78,7 +80,7 @@ class ShareActivity : Activity() {
             for (p in picks) row.addView(TextView(this).apply {
                 text = p; textSize = 13f
                 setPadding(dp(10), dp(5), dp(10), dp(5))
-                background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setStroke(dp(1), 0xFFDDDDDD.toInt()) }
+                background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setStroke(dp(1), Style.T.border) }
                 setOnClickListener { name.setText(p) }
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
             root.addView(HorizontalScrollView(this).apply { addView(row) })
@@ -96,11 +98,11 @@ class ShareActivity : Activity() {
                 val n = Fs.saveShared(this, person, msgs)
                 ui.post {
                     if (n < 0) {
-                        result.setTextColor(0xFFB3261E.toInt())
+                        result.setTextColor(Style.T.danger)
                         result.text = "השמירה לא הצליחה. שלח לי צילום של המסך הזה.\n" + Fs.lastShareError
                         save.isEnabled = true
                     } else {
-                        result.setTextColor(0xFF1B7F3B.toInt())
+                        result.setTextColor(Style.T.ok)
                         result.text = if (n == 0) "הכול כבר היה שמור בפנייה של $person." else "נוספו $n הודעות לפנייה של $person."
                         save.visibility = View.GONE
                         close.text = "סגירה"

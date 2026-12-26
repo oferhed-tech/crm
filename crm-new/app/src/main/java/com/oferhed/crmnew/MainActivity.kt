@@ -50,21 +50,22 @@ class MainActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun text(size: Float, bold: Boolean = false, color: Int = 0xFF111111.toInt()) = TextView(this).apply {
+    private fun text(size: Float, bold: Boolean = false, color: Int = Style.T.text) = TextView(this).apply {
         textSize = size
         setTextColor(color)
-        if (bold) typeface = Typeface.DEFAULT_BOLD
+        if (bold) typeface = Style.title()
         textDirection = View.TEXT_DIRECTION_RTL
         gravity = Gravity.START
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Style.apply(this, false)
         super.onCreate(savedInstanceState)
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(28), dp(18), dp(18))
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Style.T.bg)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
         root.addView(text(24f, true).apply { this.text = "CRM חדש" })
@@ -99,9 +100,9 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
         }
         inboxBox.addView(openRead)
-        status = text(14f, color = 0xFF555555.toInt()).apply { setPadding(0, dp(6), 0, 0) }
+        status = text(14f, color = Style.T.sub).apply { setPadding(0, dp(6), 0, 0) }
         inboxBox.addView(status)
-        idLine = text(12f, color = 0xFF888888.toInt()).apply { setTextIsSelectable(true); setPadding(0, dp(4), 0, dp(12)) }
+        idLine = text(12f, color = Style.T.muted).apply { setTextIsSelectable(true); setPadding(0, dp(4), 0, dp(12)) }
         inboxBox.addView(idLine)
         unclearBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inboxBox.addView(unclearBox)
@@ -112,7 +113,7 @@ class MainActivity : Activity() {
         root.addView(inboxBox, LinearLayout.LayoutParams(-1, 0, 1f))
 
         deptBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        deptBox.addView(text(13f, color = 0xFF566074.toInt()).apply {
+        deptBox.addView(text(13f, color = Style.T.muted).apply {
             this.text = "אנשי קשר במחלקות. מכאן ההעברה תדע למי לשלוח."
             setPadding(0, dp(4), 0, dp(8))
         })
@@ -124,10 +125,10 @@ class MainActivity : Activity() {
             isAllCaps = false
             setOnClickListener { editDept(null) }
         })
-        deptInner.addView(text(12f, color = 0xFF14532D.toInt()).apply {
+        deptInner.addView(text(12f, color = Style.T.sub).apply {
             this.text = "תזכורת אוטומטית לעובד תצא רק במחלקה שהפעלת בה \"אוטומטי\". לתושבים שום הודעה לא יוצאת בלי הלחיצה שלך."
             setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(0xFFEEFAF4.toInt()) }
+            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Style.T.soft) }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         deptBox.addView(ScrollView(this).apply { addView(deptInner) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
@@ -136,6 +137,9 @@ class MainActivity : Activity() {
         root.addView(setBox, LinearLayout.LayoutParams(-1, 0, 1f))
         styleTabs()
         setContentView(root)
+        Style.paint(root, resources.displayMetrics.density)
+        val pr = getSharedPreferences("crmnew", MODE_PRIVATE)
+        if (pr.getBoolean("openSettings", false)) { pr.edit().putBoolean("openSettings", false).apply(); showSettings() }
     }
 
     override fun onResume() {
@@ -153,12 +157,12 @@ class MainActivity : Activity() {
         if (!running) return
         val on = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
         access.text = if (on) "✓ קליטת וואטסאפ פועלת" else "✗ קליטת וואטסאפ כבויה: צריך לתת הרשאת התראות"
-        access.setTextColor(if (on) 0xFF1B7F3B.toInt() else 0xFFB3261E.toInt())
+        access.setTextColor(if (on) Style.T.ok else Style.T.danger)
         openAccess.visibility = if (on) View.GONE else View.VISIBLE
         val rd = ScreenReader.on(this)
         readLine.text = if (rd) "✓ קריאת צ'אט פועלת" + (if (ScreenReader.lastNote.isNotEmpty()) " · ${ScreenReader.lastNote}" else "")
                         else "✗ קריאת צ'אט כבויה"
-        readLine.setTextColor(if (rd) 0xFF1B7F3B.toInt() else 0xFF8A5A00.toInt())
+        readLine.setTextColor(if (rd) Style.T.ok else Style.T.warn)
         openRead.visibility = if (rd) View.GONE else View.VISIBLE
         if (onDepts || onSettings) { ui.postDelayed({ tick() }, 5000); return }
         Thread {
@@ -182,11 +186,11 @@ class MainActivity : Activity() {
         status.text = s.toString()
         list.removeAllViews()
         if (t == null) {
-            list.addView(text(14f, color = 0xFF888888.toInt()).apply { this.text = "עוד אין חיבור לרשימה." })
+            list.addView(text(14f, color = Style.T.muted).apply { this.text = "עוד אין חיבור לרשימה." })
             return
         }
         if (t.isEmpty()) {
-            list.addView(text(14f, color = 0xFF888888.toInt()).apply { this.text = "עוד לא הגיעו פניות. שלח הודעת וואטסאפ לבדיקה." })
+            list.addView(text(14f, color = Style.T.muted).apply { this.text = "עוד לא הגיעו פניות. שלח הודעת וואטסאפ לבדיקה." })
             return
         }
         for (k in t) {
@@ -194,13 +198,13 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), dp(10), dp(14), dp(10))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(10).toFloat(); setStroke(dp(1), 0xFFDDDDDD.toInt()); setColor(Color.WHITE)
+                    cornerRadius = dp(10).toFloat(); setStroke(dp(1), Style.T.border); setColor(Style.T.surface)
                 }
             }
             card.setOnClickListener { startActivity(Intent(this, TicketActivity::class.java).putExtra("name", k.name)) }
             card.addView(text(16f, true).apply { this.text = k.name })
             card.addView(text(14f).apply { this.text = k.lastText; maxLines = 3 })
-            card.addView(text(12f, color = 0xFF888888.toInt()).apply {
+            card.addView(text(12f, color = Style.T.muted).apply {
                 this.text = "${k.source} · ${k.count} הודעות · ${local(k.updated)}"
             })
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
@@ -218,11 +222,11 @@ class MainActivity : Activity() {
 
     private fun styleTabs() {
         for ((t, on) in listOf(tabInbox to (!onDepts && !onSettings), tabDepts to (onDepts && !onSettings), tabSettings to onSettings)) {
-            t.setTextColor(if (on) Color.WHITE else 0xFF111111.toInt())
+            t.setTextColor(if (on) Style.T.onAccent else Style.T.text)
             t.typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
             t.background = GradientDrawable().apply {
                 cornerRadius = dp(19).toFloat()
-                if (on) setColor(0xFF111111.toInt()) else { setColor(Color.WHITE); setStroke(dp(1), 0xFFDDDDDD.toInt()) }
+                if (on) setColor(Style.T.accent) else { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
             }
         }
     }
@@ -243,7 +247,7 @@ class MainActivity : Activity() {
 
     private fun loadDepts() {
         deptList.removeAllViews()
-        deptList.addView(text(14f, color = 0xFF888888.toInt()).apply { this.text = "טוען מחלקות..." })
+        deptList.addView(text(14f, color = Style.T.muted).apply { this.text = "טוען מחלקות..." })
         Thread {
             val d = Fs.depts(this)
             ui.post { showDepts(d) }
@@ -253,7 +257,7 @@ class MainActivity : Activity() {
     private fun showDepts(d: List<Fs.Dept>?) {
         deptList.removeAllViews()
         if (d == null) {
-            deptList.addView(text(14f, color = 0xFFB3261E.toInt()).apply { this.text = "אין חיבור כרגע. נסה שוב בעוד רגע." })
+            deptList.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור כרגע. נסה שוב בעוד רגע." })
             return
         }
         depts = d
@@ -262,7 +266,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), dp(10), dp(14), dp(10))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(12).toFloat(); setStroke(dp(1), 0xFFDDDDDD.toInt()); setColor(Color.WHITE)
+                    cornerRadius = dp(12).toFloat(); setStroke(dp(1), Style.T.border); setColor(Style.T.surface)
                 }
                 setOnClickListener { editDept(k) }
             }
@@ -272,19 +276,20 @@ class MainActivity : Activity() {
                 text = if (k.auto) "אוטומטי" else "ידני"
                 textSize = 11f
                 setPadding(dp(8), dp(3), dp(8), dp(3))
-                setTextColor(if (k.auto) 0xFF14532D.toInt() else 0xFF566074.toInt())
+                setTextColor(if (k.auto) Style.T.sub else Style.T.muted)
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(999).toFloat(); setColor(if (k.auto) 0xFFEEFAF4.toInt() else 0xFFF1F3F7.toInt())
+                    cornerRadius = dp(999).toFloat(); setColor(if (k.auto) Style.T.soft else Style.T.soft)
                 }
             })
             card.addView(top)
             val who = listOf(k.contact, k.phone).filter { it.isNotBlank() }.joinToString(" · ")
-            card.addView(text(13f, color = if (who.isEmpty()) 0xFFB45309.toInt() else 0xFF3B4456.toInt()).apply {
+            card.addView(text(13f, color = if (who.isEmpty()) Style.T.warn else Style.T.sub).apply {
                 this.text = if (who.isEmpty()) "חסר איש קשר: לחץ להוספה" else who
             })
-            card.addView(text(12f, color = 0xFF566074.toInt()).apply { this.text = "מעקב אחרי ${k.days} ימים" })
+            card.addView(text(12f, color = Style.T.muted).apply { this.text = "מעקב אחרי ${k.days} ימים" })
             deptList.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
+        Style.paint(deptList, resources.displayMetrics.density)
     }
 
     private fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).apply {
@@ -294,7 +299,7 @@ class MainActivity : Activity() {
         textDirection = View.TEXT_DIRECTION_RTL
     }
 
-    private fun label(t: String) = text(12f, color = 0xFF566074.toInt()).apply { this.text = t; setPadding(0, dp(8), 0, 0) }
+    private fun label(t: String) = text(12f, color = Style.T.muted).apply { this.text = t; setPadding(0, dp(8), 0, 0) }
 
     /** Add (d == null) or edit a department: name, contact, phone, follow-up days, automatic reminder. */
     private fun editDept(d: Fs.Dept?) {
@@ -329,7 +334,7 @@ class MainActivity : Activity() {
             addView(label("כמה ימים לחכות לתשובה לפני תזכורת")); addView(days)
             addView(auto)
         }
-        val b = AlertDialog.Builder(this)
+        val b = AlertDialog.Builder(this, Style.dialogTheme())
             .setTitle(if (d == null) "מחלקה חדשה" else d.name)
             .setView(ScrollView(this).apply { addView(form) })
             .setPositiveButton("שמירה", null)
@@ -352,7 +357,7 @@ class MainActivity : Activity() {
                 }.start()
             }
             if (d != null) dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                AlertDialog.Builder(this)
+                AlertDialog.Builder(this, Style.dialogTheme())
                     .setMessage("למחוק את המחלקה \"${d.name}\"?")
                     .setPositiveButton("מחיקה") { _, _ ->
                         Thread {
@@ -368,6 +373,7 @@ class MainActivity : Activity() {
             }
         }
         dlg.show()
+        Style.paint(form, resources.displayMetrics.density)
     }
 
     @Deprecated("Deprecated in Java")
@@ -394,7 +400,7 @@ class MainActivity : Activity() {
 
     private fun showUnclear(items: List<Filter.Pending>, waitingN: Int) {
         unclearBox.removeAllViews()
-        if (waitingN > 0) unclearBox.addView(text(12f, color = 0xFF566074.toInt()).apply {
+        if (waitingN > 0) unclearBox.addView(text(12f, color = Style.T.muted).apply {
             this.text = "$waitingN שיחות מחכות 10 דקות שקט לפני שנבדק אם זו פנייה"
             setPadding(0, 0, 0, dp(6))
         })
@@ -404,12 +410,12 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(0xFFFFF7E6.toInt()) }
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Style.T.soft) }
             }
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             col.addView(text(14f, true).apply { this.text = p.sender })
             col.addView(text(13f).apply { this.text = p.msgs.joinToString(" · ") { it.first }; maxLines = 2 })
-            if (p.why.isNotEmpty()) col.addView(text(11f, color = 0xFF8A5A00.toInt()).apply { this.text = p.why; maxLines = 2 })
+            if (p.why.isNotEmpty()) col.addView(text(11f, color = Style.T.warn).apply { this.text = p.why; maxLines = 2 })
             row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(Button(this).apply {
                 this.text = "✓"; setOnClickListener { Thread { Filter.accept(this@MainActivity, p.sender) }.start(); unclearBox.removeView(row) }
@@ -419,6 +425,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(dp(52), dp(44)))
             unclearBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
+        Style.paint(unclearBox, resources.displayMetrics.density)
     }
 
     // ---------- settings ----------
@@ -429,8 +436,23 @@ class MainActivity : Activity() {
         styleTabs()
         setBox.removeAllViews()
         val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        inner.addView(text(16f, true).apply { this.text = "סגנון" })
+        val styles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(14)) }
+        for ((k, pal) in Style.ALL) {
+            val on = Style.key(this) == k
+            styles.addView(TextView(this).apply {
+                this.text = pal.name; textSize = 14f; gravity = Gravity.CENTER
+                setTextColor(if (on) pal.onAccent else pal.text)
+                if (on) typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(19).toFloat(); setColor(if (on) pal.accent else pal.surface); setStroke(dp(1), pal.border)
+                }
+                setOnClickListener { Style.set(this@MainActivity, k); getSharedPreferences("crmnew", MODE_PRIVATE).edit().putBoolean("openSettings", true).apply(); recreate() }
+            }, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
+        }
+        inner.addView(styles)
         inner.addView(text(16f, true).apply { this.text = "מפתח Gemini" })
-        inner.addView(text(12f, color = 0xFF566074.toInt()).apply {
+        inner.addView(text(12f, color = Style.T.muted).apply {
             this.text = "בלי מפתח, כל הודעה שאינה רעש ברור נכנסת ל\"לא ברור\" ומחכה לסימון שלך. המפתח נשמר רק בטלפון."
         })
         val key = EditText(this).apply {
@@ -451,7 +473,7 @@ class MainActivity : Activity() {
         inner.addView(keyStatus)
 
         inner.addView(text(16f, true).apply { this.text = "משפחה וחברים"; setPadding(0, dp(14), 0, 0) })
-        inner.addView(text(12f, color = 0xFF566074.toInt()).apply {
+        inner.addView(text(12f, color = Style.T.muted).apply {
             this.text = "שם אחד בכל שורה, בדיוק כמו בוואטסאפ. מהם לא נפתחות פניות לעולם."
         })
         val fam = EditText(this).apply {
@@ -468,6 +490,7 @@ class MainActivity : Activity() {
             }
         })
         setBox.addView(ScrollView(this).apply { addView(inner) }, LinearLayout.LayoutParams(-1, -1))
+        Style.paint(inner, resources.displayMetrics.density)
     }
 
     private fun local(iso: String): String = try {

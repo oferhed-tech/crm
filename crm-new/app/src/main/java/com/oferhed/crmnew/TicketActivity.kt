@@ -20,32 +20,34 @@ class TicketActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        Style.apply(this, false)
         super.onCreate(savedInstanceState)
         val person = intent.getStringExtra("name") ?: return finish()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(24), dp(14), dp(10))
-            setBackgroundColor(0xFFF4F5F7.toInt())
+            setBackgroundColor(Style.T.bg)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
         root.addView(TextView(this).apply {
-            text = person; textSize = 22f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFF111111.toInt())
+            text = person; textSize = 22f; typeface = Style.title(); setTextColor(Style.T.text)
             textDirection = View.TEXT_DIRECTION_RTL
         })
         root.addView(TextView(this).apply {
             text = if (Filter.isFamily(this@TicketActivity, person)) "ברשימת משפחה וחברים" else "+ להוסיף למשפחה וחברים (לא יפתחו לו פניות)"
-            textSize = 13f; setTextColor(0xFF1D4ED8.toInt()); setPadding(0, dp(4), 0, 0)
+            textSize = 13f; setTextColor(Style.T.accent); setPadding(0, dp(4), 0, 0)
             setOnClickListener {
                 Filter.setFamily(this@TicketActivity, Filter.family(this@TicketActivity) + person)
                 text = "ברשימת משפחה וחברים"
             }
         })
-        val info = TextView(this).apply { text = "טוען את השיחה..."; textSize = 13f; setTextColor(0xFF566074.toInt()); setPadding(0, dp(4), 0, dp(8)) }
+        val info = TextView(this).apply { text = "טוען את השיחה..."; textSize = 13f; setTextColor(Style.T.muted); setPadding(0, dp(4), 0, dp(8)) }
         root.addView(info)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { addView(list) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        Style.paint(root, resources.displayMetrics.density)
 
         Thread {
             val msgs = Fs.ticketMessages(this, person)
@@ -59,7 +61,7 @@ class TicketActivity : Activity() {
                     if (day != lastDay) {
                         lastDay = day
                         list.addView(TextView(this).apply {
-                            text = day; textSize = 12f; gravity = Gravity.CENTER; setTextColor(0xFF566074.toInt())
+                            text = day; textSize = 12f; gravity = Gravity.CENTER; setTextColor(Style.T.muted)
                             setPadding(0, dp(10), 0, dp(4))
                         }, LinearLayout.LayoutParams(-1, -2))
                     }
@@ -69,18 +71,18 @@ class TicketActivity : Activity() {
                         setPadding(dp(10), dp(6), dp(10), dp(6))
                         background = GradientDrawable().apply {
                             cornerRadius = dp(10).toFloat()
-                            setColor(if (theirs) Color.WHITE else 0xFFDCF8C6.toInt())
+                            setColor(if (theirs) Style.T.surface else Style.T.mine)
                         }
                     }
                     if (!theirs && m.sender != "עופר") bubble.addView(TextView(this).apply {
-                        text = m.sender; textSize = 11f; setTextColor(0xFF1B7F3B.toInt())
+                        text = m.sender; textSize = 11f; setTextColor(Style.T.ok)
                     })
                     bubble.addView(TextView(this).apply {
-                        text = m.text; textSize = 15f; setTextColor(0xFF111111.toInt()); textDirection = View.TEXT_DIRECTION_RTL
+                        text = m.text; textSize = 15f; setTextColor(Style.T.text); textDirection = View.TEXT_DIRECTION_RTL
                     })
                     bubble.addView(TextView(this).apply {
                         text = local(m.at, "HH:mm") + (if (m.source.isNotEmpty()) " · ${m.source}" else "")
-                        textSize = 10f; setTextColor(0xFF888888.toInt())
+                        textSize = 10f; setTextColor(Style.T.muted)
                     })
                     // in a right-to-left screen, START is the right side
                     val lp = LinearLayout.LayoutParams(-2, -2).apply {
