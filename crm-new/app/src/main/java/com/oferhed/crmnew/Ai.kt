@@ -19,7 +19,7 @@ object Ai {
         models?.let { return it }
         return try {
             val conn = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection() as java.net.HttpURLConnection
-            conn.connectTimeout = 10000; conn.readTimeout = 15000
+            conn.connectTimeout = 5000; conn.readTimeout = 6000
             conn.setRequestProperty("x-goog-api-key", key)
             if (conn.responseCode !in 200..299) return FALLBACK
             val arr = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("models") ?: return FALLBACK
@@ -42,46 +42,57 @@ object Ai {
 ענה ב-JSON בלבד: {"verdict":"request|noise|unclear","why":"משפט קצר בעברית"}"""
 
     /** Returns (verdict, why). "retry" when Gemini could not be reached. */
-    fun judge(c: Context, sender: String, texts: List<String>): Pair<String, String> {
+    @Volatile var lastTrail: String = ""
+
+    fun judge(c: Context, sender: String, texts: List<String>, totalMs: Long = 60_000): Pair<String, String> {
         val key = geminiKey(c)
+        val until = System.currentTimeMillis() + totalMs
         val user = "שולח: תושב\nהודעות:\n" + texts.joinToString("\n") { "- " + it.take(1500) }
-        val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", RULES))))
-            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0))
-            .toString()
-        var lastBusy = ""
+        val trail = ArrayList<String>()
+        var busy = false
         for (model in models(key)) {
+            val left = until - System.currentTimeMillis()
+            if (left < 3000) { trail.add("נגמר הזמן"); busy = true; break }
+            val gen = JSONObject().put("responseMimeType", "application/json").put("temperature", 0)
+            // 2.5 models think before answering unless told not to; for a short sort that only adds waiting
+            if (model.startsWith("gemini-2.5")) gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            val body = JSONObject()
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", RULES))))
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
+                .put("generationConfig", gen).toString()
             try {
                 val conn = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as java.net.HttpURLConnection
-                conn.requestMethod = "POST"; conn.connectTimeout = 10000; conn.readTimeout = 25000; conn.doOutput = true
+                conn.requestMethod = "POST"; conn.doOutput = true
+                conn.connectTimeout = minOf(8000L, left).toInt(); conn.readTimeout = minOf(15000L, left).toInt()
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 conn.setRequestProperty("x-goog-api-key", key)
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
                 conn.disconnect()
-                if (code == 404) continue
-                // busy or over the free limit: try the next model
-                if (code == 429 || code >= 500) { lastBusy = "קוד $code"; continue }
                 if (code !in 200..299) {
-                    lastError = "Gemini קוד $code"
+                    val msg = try { JSONObject(text).getJSONObject("error").optString("message") } catch (e: Exception) { "" }
+                    trail.add("$model: $code ${msg.take(70)}".trim())
+                    if (code == 404) continue
+                    if (code == 429 || code >= 500) { busy = true; continue } // busy or over the free limit: next model
+                    lastTrail = trail.joinToString("\n"); lastError = "Gemini קוד $code"
                     return if (code == 400 || code == 401 || code == 403) "unclear" to "המפתח של Gemini לא התקבל (קוד $code)" else "retry" to ""
                 }
                 val out = JSONObject(text).getJSONArray("candidates").getJSONObject(0)
                     .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
                 val j = JSONObject(out.substring(out.indexOf('{'), out.lastIndexOf('}') + 1))
-                lastError = ""
+                trail.add("$model: ✓")
+                lastTrail = trail.joinToString("\n"); lastError = ""
                 val v = j.optString("verdict")
                 return (if (v in setOf("request", "noise", "unclear")) v else "unclear") to j.optString("why")
             } catch (e: java.net.SocketTimeoutException) {
-                lastBusy = "זמן המתנה"; continue
+                trail.add("$model: לא ענה בזמן"); busy = true
             } catch (e: Exception) {
-                lastError = "Gemini: " + (e.message ?: e.javaClass.simpleName).take(80)
-                return "retry" to ""
+                trail.add("$model: ${(e.message ?: e.javaClass.simpleName).take(60)}"); busy = true
             }
         }
-        if (lastBusy.isNotEmpty()) { lastError = "Gemini עמוס כרגע ($lastBusy). ננסה שוב לבד"; return "retry" to "" }
+        lastTrail = trail.joinToString("\n")
+        if (busy) { lastError = "Gemini עמוס כרגע או שהמכסה החינמית נגמרה. ננסה שוב לבד"; return "retry" to "" }
         lastError = "לא נמצא מודל Gemini זמין"
         return "unclear" to lastError
     }
@@ -89,11 +100,12 @@ object Ai {
     /** A quick check of the key, for the settings screen. */
     fun test(c: Context): String {
         if (geminiKey(c).isBlank()) return "אין מפתח"
-        val (v, why) = judge(c, "בדיקה", listOf("שלום, יש בור גדול בכביש ברחוב הרצל 10, מתי יתקנו?"))
-        return when (v) {
+        val (v, why) = judge(c, "בדיקה", listOf("שלום, יש בור גדול בכביש ליד הבית שלי, מתי יתקנו?"), 20_000)
+        val head = when (v) {
             "request" -> "✓ המפתח עובד"
             "retry" -> "המפתח נשמר. $lastError"
             else -> if (why.contains("לא התקבל")) why else "✓ המפתח עובד (בדיקה: $v)"
         }
+        return if (v == "request") head else head + "\n" + lastTrail
     }
 }
