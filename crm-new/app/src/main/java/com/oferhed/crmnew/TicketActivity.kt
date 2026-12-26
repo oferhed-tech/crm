@@ -31,6 +31,7 @@ class TicketActivity : Activity() {
     private lateinit var scroll: ScrollView
     private var t: Fs.Ticket? = null
     private var msgs: List<Fs.Line> = emptyList()
+    private var follow: List<Fs.FollowUp> = emptyList()
     private var id = ""
     private var pendingChat = false
 
@@ -77,7 +78,9 @@ class TicketActivity : Activity() {
         Thread {
             val tk = Fs.ticket(this, id)
             val m = Fs.ticketMessages(this, id)
+            val fu = Fs.followUps(this)?.filter { it.ticket == id } ?: emptyList()
             ui.post {
+                follow = fu
                 if (tk == null) { head.removeAllViews(); head.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור, או שהפנייה אוחדה עם אחרת." }); return@post }
                 t = tk; msgs = m ?: emptyList()
                 showHead(tk); showMsgs(m)
@@ -114,6 +117,8 @@ class TicketActivity : Activity() {
         chips.addView(chip(if (tk.urgent) "דחוף" else "לא דחוף", on = false, color = if (tk.urgent) Style.T.danger else Style.T.muted) {
             Thread { Fs.updateTicket(this, tk.id, mapOf("urgent" to !tk.urgent)); ui.post { load() } }.start() })
         chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
+        chips.addView(chip("＋ מטלת המשך", color = Style.T.accent) { FollowUps.edit(this, tk.id, tk.name) { load() } })
+        chips.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
         chips.addView(text(12f, color = Style.T.muted).apply { this.text = tk.srcs.joinToString(" + ") { Export.srcName(it) } })
         head.addView(android.widget.HorizontalScrollView(this).apply { addView(chips) })
 
@@ -121,6 +126,9 @@ class TicketActivity : Activity() {
         if (tk.prev.isNotEmpty()) head.addView(note("↩ הייתה לו פנייה קודמת" + (if (tk.prevAbout.isNotBlank()) " בנושא: " + tk.prevAbout else "") + ". לחיצה פותחת אותה.").apply {
             setTextColor(Style.T.accent)
             setOnClickListener { startActivity(android.content.Intent(this@TicketActivity, TicketActivity::class.java).putExtra("id", tk.prev)) }
+        })
+        for (f in follow.filter { !it.done }.sortedBy { if (it.at > 0) it.at else Long.MAX_VALUE }) head.addView(note("📌 " + f.text + (if (f.at > 0) " · " + FollowUps.whenText(f.at) else "")).apply {
+            setOnClickListener { FollowUps.edit(this@TicketActivity, tk.id, tk.name, f) { load() } }
         })
         if (tk.archived) head.addView(note("🗄 הפנייה בארכיון. אפשר להחזיר אותה מהתפריט ⋮."))
         if (tk.aliases.isNotEmpty()) head.addView(note("גם בשם: " + tk.aliases.joinToString(", ") + ". הכול בפנייה אחת."))
@@ -147,23 +155,24 @@ class TicketActivity : Activity() {
     }
 
     private fun more(tk: Fs.Ticket) {
-        val items = arrayOf("פתיחת הצ'אט", "פתיחת המייל", "טיוטת תשובה", "הערה", "תזכורת", "שינוי סטטוס",
+        val items = arrayOf("מטלת המשך", "פתיחת הצ'אט", "פתיחת המייל", "טיוטת תשובה", "הערה", "תזכורת", "שינוי סטטוס",
             "פניות קודמות של האדם", "איחוד עם פנייה אחרת (אותו אדם)", "ייצוא השיחה לאקסל", "מספר טלפון", "הוספה למשפחה וחברים",
             if (tk.archived) "החזרה מהארכיון" else "העברה לארכיון")
         AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
             when (i) {
-                0 -> openChat("")
-                1 -> openMail()
-                2 -> withPhone { p -> Dialogs.draft(this, tk, p) { load() } }
-                3 -> Dialogs.note(this, tk) { load() }
-                4 -> Dialogs.reminder(this, tk) { load() }
-                5 -> statusMenu(tk)
-                6 -> history(tk)
-                7 -> Dialogs.merge(this, tk) { load() }
-                8 -> Export.person(this, tk, msgs)
-                9 -> Dialogs.phone(this, tk) { load() }
-                10 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
-                11 -> if (tk.archived) Thread { val ok = Archive.restore(this, tk); ui.post {
+                0 -> FollowUps.edit(this, tk.id, tk.name) { load() }
+                1 -> openChat("")
+                2 -> openMail()
+                3 -> withPhone { p -> Dialogs.draft(this, tk, p) { load() } }
+                4 -> Dialogs.note(this, tk) { load() }
+                5 -> Dialogs.reminder(this, tk) { load() }
+                6 -> statusMenu(tk)
+                7 -> history(tk)
+                8 -> Dialogs.merge(this, tk) { load() }
+                9 -> Export.person(this, tk, msgs)
+                10 -> Dialogs.phone(this, tk) { load() }
+                11 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
+                12 -> if (tk.archived) Thread { val ok = Archive.restore(this, tk); ui.post {
                         Toast.makeText(this, if (ok) "הפנייה חזרה לרשימה, בסטטוס בטיפול" else "לא הצלחתי להחזיר. נסה שוב.", Toast.LENGTH_LONG).show(); load() } }.start()
                     else AlertDialog.Builder(this, Style.dialogTheme()).setTitle("להעביר לארכיון?")
                         .setMessage("הפנייה תיסגר ותוסתר מהרשימה. שום דבר לא נמחק: היא נשמרת בגיליון ואפשר להחזיר אותה.")

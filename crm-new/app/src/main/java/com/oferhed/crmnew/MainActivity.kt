@@ -59,6 +59,9 @@ class MainActivity : Activity() {
     private lateinit var footer: TextView
     // tasks
     private lateinit var tasksBox: LinearLayout
+    private lateinit var followBox: LinearLayout
+    private lateinit var followList: LinearLayout
+    private var showDoneFollow = false
     // departments
     private lateinit var deptBox: LinearLayout
     private lateinit var deptList: LinearLayout
@@ -127,7 +130,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL; setPadding(dp(6), dp(6), dp(6), dp(10))
             background = GradientDrawable().apply { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
         }
-        for ((k, l) in listOf("inbox" to "👥\nפניות", "tasks" to "📋\nמשימות מנהל", "depts" to "🏢\nמחלקות", "settings" to "⚙️\nהגדרות")) {
+        for ((k, l) in listOf("inbox" to "👥\nפניות", "follow" to "📌\nמטלות", "tasks" to "📋\nמשימות מנהל", "depts" to "🏢\nמחלקות", "settings" to "⚙️\nהגדרות")) {
             val v = TextView(this).apply {
                 text = l; textSize = 12f; gravity = Gravity.CENTER; maxLines = 2; setPadding(dp(2), dp(5), dp(2), dp(5))
                 setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
@@ -137,7 +140,7 @@ class MainActivity : Activity() {
             tabs.addView(v, LinearLayout.LayoutParams(0, dp(54), 1f).apply { marginEnd = dp(4) })
         }
         root.addView(tabs)
-        buildInbox(); buildTasks(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildInbox(); buildTasks(); buildFollow(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
         window.statusBarColor = if (Style.darkHead()) 0xFF13233A.toInt() else Style.T.soft
         val pr = getSharedPreferences("crmnew", MODE_PRIVATE)
@@ -163,12 +166,16 @@ class MainActivity : Activity() {
         when (k) {
             "inbox" -> { body.addView(inbox, LinearLayout.LayoutParams(-1, -1)); refresh() }
             "tasks" -> { body.addView(tasksBox, LinearLayout.LayoutParams(-1, -1)); loadTasks() }
+            "follow" -> { body.addView(followBox, LinearLayout.LayoutParams(-1, -1)); loadFollow() }
             "depts" -> { body.addView(deptBox, LinearLayout.LayoutParams(-1, -1)); loadDepts() }
             "settings" -> { body.addView(setBox, LinearLayout.LayoutParams(-1, -1)); buildSettings() }
         }
     }
 
-    override fun onResume() { super.onResume(); running = true; tick() }
+    override fun onResume() {
+        super.onResume(); running = true; tick()
+        if (tab == "follow") loadFollow() else Thread { Fs.followUps(this)?.let { FollowUps.rescheduleAll(this, it) } }.start()
+    }
 
     /** Back on an inner tab goes to the requests tab; on the requests tab it leaves the app as usual. */
     override fun onBackPressed() { if (tab != "inbox") show("inbox") else super.onBackPressed() }
@@ -473,6 +480,73 @@ class MainActivity : Activity() {
     // ---------- manager tasks ----------
 
     private lateinit var taskList: LinearLayout
+
+    // ---------- follow-ups: every "מטלת המשך" from every ticket, by date ----------
+
+    private fun buildFollow() {
+        followBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        followBox.addView(text(12f, color = Style.T.muted).apply {
+            this.text = "מטלות ההמשך מכל הפניות. לחיצה פותחת את הפנייה, ✓ מסמן שבוצע, לחיצה ארוכה לעריכה. מוסיפים מטלה מתוך פנייה."
+            setPadding(0, 0, 0, dp(6))
+        })
+        followList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        followBox.addView(ScrollView(this).apply { addView(followList) }, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
+
+    private fun loadFollow() {
+        Thread {
+            val f = Fs.followUps(this)
+            if (f != null) FollowUps.rescheduleAll(this, f)
+            ui.post { showFollow(f) }
+        }.start()
+    }
+
+    private fun showFollow(f: List<Fs.FollowUp>?) {
+        followList.removeAllViews()
+        if (f == null) { followList.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור כרגע." }); return }
+        val now = System.currentTimeMillis()
+        val endToday = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 23); set(java.util.Calendar.MINUTE, 59); set(java.util.Calendar.SECOND, 59) }.timeInMillis
+        val open = f.filter { !it.done }
+        val groups = listOf(
+            "באיחור" to open.filter { it.at in 1 until now }.sortedBy { it.at },
+            "היום" to open.filter { it.at in now..endToday }.sortedBy { it.at },
+            "בהמשך" to open.filter { it.at > endToday }.sortedBy { it.at },
+            "בלי תאריך" to open.filter { it.at <= 0 }.sortedByDescending { it.created })
+        if (open.isEmpty()) followList.addView(text(14f, color = Style.T.muted).apply { this.text = "אין מטלות פתוחות. מוסיפים מתוך פנייה: ＋ מטלת המשך."; setPadding(0, dp(16), 0, dp(16)) })
+        for ((title, items) in groups) {
+            if (items.isEmpty()) continue
+            followList.addView(text(14f, true, if (title == "באיחור") Style.T.danger else Style.T.sub).apply { this.text = "$title · ${items.size}"; setPadding(0, dp(10), 0, dp(4)) })
+            items.forEach { followList.addView(followRow(it, title == "באיחור"), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
+        }
+        val done = f.filter { it.done }.sortedByDescending { it.created }
+        if (done.isNotEmpty()) {
+            followList.addView(text(13f, color = Style.T.accent).apply {
+                this.text = if (showDoneFollow) "הסתרת מטלות שבוצעו" else "מטלות שבוצעו · ${done.size}"; setPadding(0, dp(12), 0, dp(6))
+                setOnClickListener { showDoneFollow = !showDoneFollow; showFollow(f) }
+            })
+            if (showDoneFollow) done.take(50).forEach { followList.addView(followRow(it, false), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
+        }
+    }
+
+    private fun followRow(f: Fs.FollowUp, late: Boolean): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Style.T.surface); setStroke(dp(1), if (late) Style.T.danger else Style.T.border) }
+        }
+        row.addView(TextView(this).apply {
+            text = if (f.done) "✓" else ""; textSize = 16f; gravity = Gravity.CENTER; setTextColor(Style.T.onAccent)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; if (f.done) setColor(Style.T.accent) else { setColor(0); setStroke(dp(2), Style.T.muted) } }
+            setOnClickListener { Thread { FollowUps.setDone(this@MainActivity, f, !f.done); ui.post { loadFollow() } }.start() }
+        }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(10) })
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(15f, true, if (f.done) Style.T.muted else Style.T.text).apply { this.text = f.text })
+        col.addView(text(12.5f, color = if (late) Style.T.danger else Style.T.muted).apply {
+            this.text = listOf(f.name, FollowUps.whenText(f.at)).filter { it.isNotBlank() }.joinToString(" · ") })
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        row.setOnClickListener { if (f.ticket.isNotEmpty()) startActivity(Intent(this, TicketActivity::class.java).putExtra("id", f.ticket)) }
+        row.setOnLongClickListener { FollowUps.edit(this, f.ticket, f.name, f) { loadFollow() }; true }
+        return row
+    }
 
     private fun buildTasks() {
         tasksBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
