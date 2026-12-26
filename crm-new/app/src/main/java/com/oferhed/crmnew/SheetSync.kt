@@ -77,6 +77,9 @@ object SheetSync {
     }
 
     /** Call often; it syncs at most every 3 minutes (or now when forced). */
+    /** When the sheet last took a full copy of the tickets (0 = never). */
+    fun okAt(c: Context): Long = p(c).getLong("sheetOkAt", 0)
+
     fun maybe(c: Context, force: Boolean = false) {
         if (!on(c)) return
         if (!force && System.currentTimeMillis() - last < 180_000) return
@@ -86,6 +89,7 @@ object SheetSync {
 
     @Synchronized fun sync(c: Context): Boolean {
         return try {
+            val started = System.currentTimeMillis()
             val tickets = Fs.tickets(c) ?: run { lastNote = "אין חיבור ל-Firebase"; return false }
             val tasks = Fs.tasks(c) ?: emptyList()
             val gmail = wantsGmail(c)
@@ -94,7 +98,8 @@ object SheetSync {
                     .put("id", t.id).put("name", t.name).put("status", Fs.ONE[t.status] ?: t.status)
                     .put("div", t.div).put("dep", t.dep).put("urgent", if (t.urgent) "כן" else "")
                     .put("summary", t.summary).put("last", t.lastText.take(500)).put("updated", Export.local(t.updated))
-                    .put("phone", t.phone).put("srcs", t.srcs.joinToString(" ") { Export.srcName(it) }).put("count", t.count)) } })
+                    .put("phone", t.phone).put("srcs", t.srcs.joinToString(" ") { Export.srcName(it) }).put("count", t.count)
+                    .put("archived", if (t.archived) "כן" else "").put("reason", t.closeReason)) } })
                 .put("tasks", JSONArray().apply { tasks.forEach { k -> put(JSONObject()
                     .put("id", k.id).put("text", k.text).put("prio", Tasks.label(k.prio)).put("due", k.due)
                     .put("done", if (k.done) "כן" else "").put("from", k.from).put("created", Export.local(k.created))) } })
@@ -114,6 +119,7 @@ object SheetSync {
             for (i in 0 until changes.length()) if (apply(c, changes.getJSONObject(i), tickets, tasks)) done++
             lastNote = "סונכרן עם הגיליון" + (if (changes.length() > 0) ", בוצעו $done מתוך ${changes.length()} בקשות" else "")
             if (changes.length() > 0) { last = 0; Fs.dropIndex() }
+            p(c).edit().putLong("sheetOkAt", started).apply()
             true
         } catch (e: Exception) { lastNote = "הסנכרון לא הצליח"; false }
     }

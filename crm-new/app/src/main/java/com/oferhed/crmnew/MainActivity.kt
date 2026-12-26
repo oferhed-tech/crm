@@ -87,10 +87,10 @@ class MainActivity : Activity() {
             layoutDirection = View.LAYOUT_DIRECTION_RTL
         }
         // the header: name, microphone and menu, and on the requests tab the big summary
-        val onHead = if (Style.T.dark) 0xFFFFFFFF.toInt() else Style.T.text
+        val onHead = if (Style.darkHead()) 0xFFFFFFFF.toInt() else Style.T.text
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(30), dp(18), dp(14))
-            background = if (Style.T.dark) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF0E1A2B.toInt(), 0xFF1A2F4D.toInt()))
+            background = if (Style.darkHead()) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF13233A.toInt(), 0xFF1F3452.toInt()))
                 else GradientDrawable().apply { setColor(Style.T.soft) }
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -111,7 +111,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
         unclearBtn = TextView(this).apply {
             textSize = 15f; gravity = Gravity.CENTER; setTextColor(onHead); setPadding(0, dp(11), 0, dp(11))
-            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(if (Style.T.dark) 0x1FFFFFFF else Style.T.surface); setStroke(dp(1), if (Style.T.dark) 0x33FFFFFF else Style.T.border) }
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(if (Style.darkHead()) 0x1FFFFFFF else Style.T.surface); setStroke(dp(1), if (Style.darkHead()) 0x33FFFFFF else Style.T.border) }
             setOnClickListener { status = "new"; render() }
         }
         acts.addView(unclearBtn, LinearLayout.LayoutParams(0, -2, 1f))
@@ -139,14 +139,14 @@ class MainActivity : Activity() {
         root.addView(tabs)
         buildInbox(); buildTasks(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
-        window.statusBarColor = if (Style.T.dark) 0xFF0E1A2B.toInt() else Style.T.soft
+        window.statusBarColor = if (Style.darkHead()) 0xFF13233A.toInt() else Style.T.soft
         val pr = getSharedPreferences("crmnew", MODE_PRIVATE)
         if (pr.getBoolean("openSettings", false)) { pr.edit().putBoolean("openSettings", false).apply(); show("settings") } else show("inbox")
     }
 
     private fun round(label: String, click: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 18f; gravity = Gravity.CENTER; setTextColor(if (Style.T.dark) 0xFFFFFFFF.toInt() else Style.T.text)
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (Style.T.dark) 0x1FFFFFFF else Style.T.surface) }
+        text = label; textSize = 18f; gravity = Gravity.CENTER; setTextColor(if (Style.darkHead()) 0xFFFFFFFF.toInt() else Style.T.text)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (Style.darkHead()) 0x1FFFFFFF else Style.T.surface) }
         setOnClickListener { click() }
     }
 
@@ -169,6 +169,9 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); running = true; tick() }
+
+    /** Back on an inner tab goes to the requests tab; on the requests tab it leaves the app as usual. */
+    override fun onBackPressed() { if (tab != "inbox") show("inbox") else super.onBackPressed() }
     override fun onPause() { super.onPause(); running = false }
 
     private fun tick() {
@@ -237,9 +240,9 @@ class MainActivity : Activity() {
             ui.post {
                 showUnclear(unclear, waitingN)
                 if (t != null) all = t
-                val waiting = all.count { it.status == "new" || it.status == "work" }
+                val waiting = all.count { (it.status == "new" || it.status == "work") && !it.archived }
                 big1.text = "$waiting אנשים מחכים"
-                big2.text = "${all.count { it.status != "closed" }} פניות פתוחות"
+                big2.text = "${all.count { it.status != "closed" && !it.archived }} פניות פתוחות"
                 unclearBtn.text = "לא ברור · ${unclear.size}"
                 footer.text = listOf(Fs.lastStatus, if (pend > 0) "ממתינות בטלפון: $pend" else "",
                     if (SheetSync.on(this)) SheetSync.lastNote else "", ScreenReader.lastNote).filter { it.isNotBlank() }.joinToString(" · ")
@@ -250,15 +253,19 @@ class MainActivity : Activity() {
                 try { Enricher.sweepOnce(this, t) } catch (_: Exception) {}
                 try { Enricher.step(this, t) } catch (_: Exception) {}
                 try { SheetSync.maybe(this) } catch (_: Exception) {}
+                try { if (Archive.step(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
             }
         }.start()
     }
 
     /** The tickets of the chosen status, after the search: urgent first, then the longest waiting. */
+    private val OPEN_TABS get() = Fs.STATUSES.filter { it.first != "closed" }
+
+    /** The tickets of the chosen status, after the search. A search also finds closed and archived tickets. */
     private fun shown(): List<Fs.Ticket> {
         val q = query
         val qd = q.filter { it.isDigit() }
-        return all.filter { it.status == status }
+        return all.filter { if (q.isEmpty()) it.status == status && !it.archived else true }
             .filter { q.isEmpty() || it.name.contains(q) || it.summary.contains(q) || it.lastText.contains(q) || it.div.contains(q) || it.dep.contains(q) ||
                 it.aliases.any { a -> a.contains(q) } || (qd.length >= 3 && it.phone.filter { c -> c.isDigit() }.contains(qd)) }
             .sortedWith(compareByDescending<Fs.Ticket> { it.urgent }.thenBy { it.updated })
@@ -266,8 +273,9 @@ class MainActivity : Activity() {
 
     private fun render() {
         stabs.removeAllViews()
-        for ((k, l) in Fs.STATUSES) {
-            val n = all.count { it.status == k }
+        if (status == "closed") status = "new"
+        for ((k, l) in OPEN_TABS) {
+            val n = all.count { it.status == k && !it.archived }
             val on = k == status
             stabs.addView(TextView(this).apply {
                 text = "$l  $n"; textSize = 13f; setTextColor(if (on) Style.T.onAccent else Style.T.text)
@@ -278,7 +286,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
         }
         // the chosen status is always fully on screen ("חדשות" at the right edge was cut)
-        val chosen = stabs.getChildAt(Fs.STATUSES.indexOfFirst { it.first == status }.coerceAtLeast(0))
+        val chosen = stabs.getChildAt(OPEN_TABS.indexOfFirst { it.first == status }.coerceAtLeast(0))
         stabsScroll?.post { chosen?.let { it.requestRectangleOnScreen(android.graphics.Rect(-dp(8), 0, it.width + dp(8), it.height), true) } }
         list.removeAllViews()
         val items = shown()
@@ -406,14 +414,15 @@ class MainActivity : Activity() {
     }
 
     private fun menu() {
-        val items = arrayOf("ייצוא הרשימה שעל המסך לאקסל", "ייצוא כל הפניות לאקסל", "סנכרון עם הגיליון עכשיו", "אשף הפתיחה")
+        val items = arrayOf("🗄 ארכיון", "📊 דוח לאקסל עם סיכום (בוחרים טווח)", "ייצוא הרשימה שעל המסך לאקסל", "סנכרון עם הגיליון עכשיו", "אשף הפתיחה")
         AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
             when (i) {
-                0 -> Export.tickets(this, shown(), Fs.STATUSES.firstOrNull { it.first == status }?.second ?: "")
-                1 -> Export.tickets(this, all.sortedBy { it.status }, "הכול")
-                2 -> if (!SheetSync.on(this)) Toast.makeText(this, "אין עדיין חלון לגיליון. מגדירים בהגדרות.", Toast.LENGTH_LONG).show()
+                0 -> startActivity(Intent(this, ArchiveActivity::class.java).putExtra("q", query))
+                1 -> Report.pick(this)
+                2 -> Export.tickets(this, shown(), if (query.isNotEmpty()) "חיפוש" else Fs.STATUSES.firstOrNull { it.first == status }?.second ?: "")
+                3 -> if (!SheetSync.on(this)) Toast.makeText(this, "אין עדיין חלון לגיליון. מגדירים בהגדרות.", Toast.LENGTH_LONG).show()
                      else Thread { SheetSync.sync(this); ui.post { Toast.makeText(this, SheetSync.lastNote, Toast.LENGTH_LONG).show(); refresh() } }.start()
-                3 -> startActivity(Intent(this, WizardActivity::class.java))
+                4 -> startActivity(Intent(this, WizardActivity::class.java))
             }
         }.show()
     }
@@ -819,6 +828,11 @@ class MainActivity : Activity() {
     private fun buildSettings() {
         setBox.removeAllViews()
         val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(30)) }
+        inner.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(6))
+            addView(Style.back(this@MainActivity) { show("inbox") }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) })
+            addView(text(19f, true).apply { this.text = "הגדרות" })
+        })
 
         inner.addView(h("עליי"))
         val me = edit("איך לקרוא לך (בפנייה, ליד התשובות שלך)", Profile.me(this))

@@ -228,7 +228,9 @@ object Fs {
         val phone: String, val aliases: List<String>, val note: String, val sumCount: Long, val srcs: List<String>,
         val manual: Boolean, val calls: Long, val solved: Boolean = false,
         /** A new matter of someone who had a ticket before: that ticket's id and what it was about. */
-        val prev: String = "", val prevAbout: String = ""
+        val prev: String = "", val prevAbout: String = "",
+        /** Hidden from the main list. Never deleted: the Sheet keeps every ticket. */
+        val archived: Boolean = false, val closeReason: String = ""
     ) {
         /** Hours since anything moved on this ticket. */
         fun hours(): Long = try {
@@ -249,19 +251,23 @@ object Fs {
         }
         return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText"), s("source"), n("count"),
             f.optJSONObject("updatedAt")?.optString("timestampValue") ?: "", normStatus(s("status")), s("div"), s("dep"),
-            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"))
+            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"))
     }
 
     /** Tickets, the latest first. Null when Firebase can't be read. */
-    fun tickets(c: Context): List<Ticket>? {
+    fun tickets(c: Context): List<Ticket>? = page(c, 600, 0)
+
+    /** One page of tickets, the latest first. */
+    private fun page(c: Context, limit: Int, offset: Int): List<Ticket>? {
         return try {
             val tok = token(c) ?: return null
-            val q = JSONObject().put("structuredQuery", JSONObject()
+            val sq = JSONObject()
                 .put("from", JSONArray().put(JSONObject().put("collectionId", "tickets")))
                 .put("orderBy", JSONArray().put(JSONObject()
                     .put("field", JSONObject().put("fieldPath", "updatedAt")).put("direction", "DESCENDING")))
-                .put("limit", 400))
-            val r = http("POST", "$BASE:runQuery", q.toString(), tok)
+                .put("limit", limit)
+            if (offset > 0) sq.put("offset", offset)
+            val r = http("POST", "$BASE:runQuery", JSONObject().put("structuredQuery", sq).toString(), tok)
             if (r.code == 403) { lastStatus = "Firebase עדיין סגור לטלפון הזה"; return null }
             if (r.code !in 200..299) return null
             val out = mutableListOf<Ticket>()
@@ -272,6 +278,19 @@ object Fs {
             }
             out
         } catch (e: Exception) { null }
+    }
+
+    /** Every ticket ever kept, the latest first (for the archive, a person's history and reports). Null when Firebase can't be read. */
+    fun allTickets(c: Context): List<Ticket>? {
+        val out = mutableListOf<Ticket>()
+        var off = 0
+        while (off < 20000) {
+            val p = page(c, 500, off) ?: return if (off == 0) null else out
+            out.addAll(p)
+            if (p.size < 500) break
+            off += 500
+        }
+        return out
     }
 
     fun ticket(c: Context, id: String): Ticket? = try {

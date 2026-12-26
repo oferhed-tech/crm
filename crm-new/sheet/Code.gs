@@ -7,6 +7,9 @@
  *  3. Deploy > New deployment > Web app: Execute as "Me", Who has access "Anyone". Copy the URL.
  *  4. In the app: Settings > חלון לגיליון: paste the URL and the connection code.
  *
+ * "ארכיון" keeps every ticket forever, one row per ticket, updated in place: rows are never
+ * removed, so years later you can see who was handled and how.
+ *
  * Every few minutes the app writes its tickets and manager tasks here, and takes the rows of
  * "בקשות שינוי" that were not handled yet. Nothing here can send a message to anyone.
  *
@@ -22,7 +25,8 @@
 var TABS = {
   tickets: ['מזהה', 'שם', 'סטטוס', 'אגף', 'מחלקה', 'דחוף', 'סיכום', 'הודעה אחרונה', 'עדכון אחרון', 'טלפון', 'מקורות', 'הודעות'],
   tasks: ['מזהה', 'משימה', 'עדיפות', 'יעד', 'בוצעה', 'מאת', 'נוצרה'],
-  requests: ['זמן', 'מזהה או שם', 'שדה', 'ערך', 'מי ביקש', 'מצב']
+  requests: ['זמן', 'מזהה או שם', 'שדה', 'ערך', 'מי ביקש', 'מצב'],
+  archive: ['מזהה', 'שם', 'סטטוס', 'איך נסגר', 'בארכיון', 'אגף', 'מחלקה', 'דחוף', 'סיכום', 'הודעה אחרונה', 'עדכון אחרון', 'טלפון', 'מקורות', 'הודעות', 'נשמר בגיליון']
 };
 
 function setup() {
@@ -69,6 +73,7 @@ function doPost(e) {
     if (body.tickets) write_(ss, 'פניות', TABS.tickets, body.tickets.map(function (t) {
       return [t.id, t.name, t.status, t.div, t.dep, t.urgent, t.summary, t.last, t.updated, t.phone, t.srcs, t.count];
     }));
+    if (body.tickets) keep_(ss, body.tickets);
     if (body.tasks) write_(ss, 'משימות מנהל', TABS.tasks, body.tasks.map(function (k) {
       return [k.id, k.text, k.prio, k.due, k.done, k.from, k.created];
     }));
@@ -87,6 +92,27 @@ function write_(ss, name, head, rows) {
   if (rows.length) sh.getRange(2, 1, rows.length, head.length).setValues(rows.map(function (r) {
     return r.map(function (v) { return v === undefined || v === null ? '' : String(v).replace(/^([=+\-@])/, "'$1"); });
   }));
+}
+
+/** Every ticket, forever: updates the ticket's row by its id, adds new ones, never removes a row. */
+function keep_(ss, tickets) {
+  var head = TABS.archive;
+  var sh = ss.getSheetByName('ארכיון') || tab_(ss, 'ארכיון', head);
+  var last = sh.getLastRow();
+  var rows = last > 1 ? sh.getRange(2, 1, last - 1, head.length).getDisplayValues() : [];
+  var at = {};
+  for (var i = 0; i < rows.length; i++) at[rows[i][0]] = i;
+  var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm');
+  var clean = function (v) { return v === undefined || v === null ? '' : String(v).replace(/^([=+\-@])/, "'$1"); };
+  var changed = false;
+  tickets.forEach(function (t) {
+    if (!t.id) return;
+    var row = [t.id, t.name, t.status, t.reason, t.archived, t.div, t.dep, t.urgent, t.summary, t.last, t.updated, t.phone, t.srcs, t.count].map(clean);
+    var k = at[t.id];
+    if (k === undefined) { at[t.id] = rows.length; rows.push(row.concat([stamp])); changed = true; return; }
+    if (rows[k].slice(0, row.length).join('\u0001') !== row.join('\u0001')) { rows[k] = row.concat([stamp]); changed = true; }
+  });
+  if (changed && rows.length) sh.getRange(2, 1, rows.length, head.length).setNumberFormat('@').setValues(rows);
 }
 
 function takeRequests_(ss) {

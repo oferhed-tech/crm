@@ -27,7 +27,7 @@ object Dialogs {
     fun howClosed(a: Activity, t: Fs.Ticket, done: () -> Unit) {
         val items = arrayOf("נפתר", "הופנה", "לא רלוונטי")
         AlertDialog.Builder(a, Style.dialogTheme()).setTitle("טופל. איך נסגר?")
-            .setItems(items) { _, i -> Thread { Fs.addNote(a, t.id, "איך נסגר: " + items[i]); ui.post { done() } }.start() }
+            .setItems(items) { _, i -> Thread { Fs.updateTicket(a, t.id, mapOf("closeReason" to items[i])); Fs.addNote(a, t.id, "איך נסגר: " + items[i]); ui.post { done() } }.start() }
             .setNegativeButton("דלג") { _, _ -> done() }
             .setOnCancelListener { done() }.show()
     }

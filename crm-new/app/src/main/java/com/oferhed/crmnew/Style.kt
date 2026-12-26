@@ -16,7 +16,9 @@ object Style {
         val name: String, val dark: Boolean,
         val bg: Int, val surface: Int, val border: Int, val text: Int, val sub: Int, val muted: Int,
         val accent: Int, val onAccent: Int, val soft: Int, val mine: Int,
-        val ok: Int, val warn: Int, val danger: Int, val serifTitle: Boolean
+        val ok: Int, val warn: Int, val danger: Int, val serifTitle: Boolean,
+        /** A dark navy header over a light page. */
+        val navyHead: Boolean = false
     )
 
     val LIGHT = Pal("שחור-לבן", false,
@@ -29,19 +31,30 @@ object Style {
         0xFF8FC79A.toInt(), 0xFFE0B26A.toInt(), 0xFFF0B48A.toInt(), false)
     val WARM = Pal("חם", false,
         0xFFF5EFE3.toInt(), 0xFFFFFCF6.toInt(), 0xFFE6DCCB.toInt(), 0xFF2A2420.toInt(), 0xFF5A4B3A.toInt(), 0xFF7A6E60.toInt(),
-        0xFF0F5E63.toInt(), 0xFFFFFFFF.toInt(), 0xFFEFE6D6.toInt(), 0xFFDCEBE8.toInt(),
+        0xFF9A6324.toInt(), 0xFFFFFFFF.toInt(), 0xFFEFE6D6.toInt(), 0xFFF1E3CC.toInt(),
         0xFF2F6B3A.toInt(), 0xFF8A5A00.toInt(), 0xFF9C3F22.toInt(), true)
-    val NAVY = Pal("כחול ותכלת", true,
-        0xFF0E1A2B.toInt(), 0xFF152539.toInt(), 0xFF243752.toInt(), 0xFFF4EFE3.toInt(), 0xFFDCD4C2.toInt(), 0xFF97A3B4.toInt(),
-        0xFF5CB8F2.toInt(), 0xFF0E1A2B.toInt(), 0xFF1D3150.toInt(), 0xFF263C5C.toInt(),
-        0xFF8FC79A.toInt(), 0xFFE6C068.toInt(), 0xFFF0A08A.toInt(), true)
+    val NAVY = Pal("כחול כהה וענבר", false,
+        0xFFF6F1E7.toInt(), 0xFFFFFDF8.toInt(), 0xFFE8DFCD.toInt(), 0xFF1F2430.toInt(), 0xFF4A4F5C.toInt(), 0xFF7D8290.toInt(),
+        0xFFD9952A.toInt(), 0xFF1A1405.toInt(), 0xFFF8EBD2.toInt(), 0xFFF2E6CF.toInt(),
+        0xFF2F6B3A.toInt(), 0xFF8A5A00.toInt(), 0xFFA33A24.toInt(), false, navyHead = true)
     val ALL = listOf("navy" to NAVY, "light" to LIGHT, "dark" to DARK, "warm" to WARM)
 
-    /** The light blue of the "דחוף" tag, the same in every style. */
-    const val GOLD = 0xFF5CB8F2.toInt()
-    const val ON_GOLD = 0xFF0E1A2B.toInt()
+    /** The amber of the "דחוף" tag, the same in every style. */
+    const val GOLD = 0xFFE2A23B.toInt()
+    const val ON_GOLD = 0xFF1A1405.toInt()
 
     /** One color per status, for the bar on the side of a card and the dots. */
+    /** The back arrow at the top of an inner screen (points right, the way back in Hebrew). */
+    fun back(a: android.app.Activity, click: () -> Unit) = android.widget.TextView(a).apply {
+        text = "→"; textSize = 20f; gravity = android.view.Gravity.CENTER; setTextColor(T.text)
+        contentDescription = "חזרה"
+        background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(T.soft) }
+        setOnClickListener { click() }
+    }
+
+    /** True when the header is dark (dark styles and the navy header). */
+    fun darkHead() = T.dark || T.navyHead
+
     fun statusColor(k: String) = when (k) {
         "new" -> 0xFF2E7DD7.toInt(); "work" -> 0xFFF2A93B.toInt(); "dept" -> 0xFFE07B39.toInt()
         "res" -> 0xFF7B61C9.toInt(); else -> 0xFF4C9A68.toInt()
@@ -96,3 +109,4 @@ object Style {
         if (v is ViewGroup) for (i in 0 until v.childCount) paint(v.getChildAt(i), density)
     }
 }
+

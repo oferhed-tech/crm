@@ -96,6 +96,7 @@ class TicketActivity : Activity() {
     private fun showHead(tk: Fs.Ticket) {
         head.removeAllViews()
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(Style.back(this) { finish() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
         top.addView(text(21f, true).apply { this.text = tk.name }, LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(TextView(this).apply {
             text = "⋮"; textSize = 20f; gravity = Gravity.CENTER; setTextColor(Style.T.text)
@@ -121,6 +122,7 @@ class TicketActivity : Activity() {
             setTextColor(Style.T.accent)
             setOnClickListener { startActivity(android.content.Intent(this@TicketActivity, TicketActivity::class.java).putExtra("id", tk.prev)) }
         })
+        if (tk.archived) head.addView(note("🗄 הפנייה בארכיון. אפשר להחזיר אותה מהתפריט ⋮."))
         if (tk.aliases.isNotEmpty()) head.addView(note("גם בשם: " + tk.aliases.joinToString(", ") + ". הכול בפנייה אחת."))
         if (tk.note.isNotBlank()) head.addView(note(tk.note))
         if (tk.calls > 0) head.addView(note("📞 ${tk.calls} שיחות שלא נענו נרשמו כאן"))
@@ -146,7 +148,8 @@ class TicketActivity : Activity() {
 
     private fun more(tk: Fs.Ticket) {
         val items = arrayOf("פתיחת הצ'אט", "פתיחת המייל", "טיוטת תשובה", "הערה", "תזכורת", "שינוי סטטוס",
-            "איחוד עם פנייה אחרת (אותו אדם)", "ייצוא השיחה לאקסל", "מספר טלפון", "הוספה למשפחה וחברים")
+            "פניות קודמות של האדם", "איחוד עם פנייה אחרת (אותו אדם)", "ייצוא השיחה לאקסל", "מספר טלפון", "הוספה למשפחה וחברים",
+            if (tk.archived) "החזרה מהארכיון" else "העברה לארכיון")
         AlertDialog.Builder(this, Style.dialogTheme()).setItems(items) { _, i ->
             when (i) {
                 0 -> openChat("")
@@ -155,12 +158,36 @@ class TicketActivity : Activity() {
                 3 -> Dialogs.note(this, tk) { load() }
                 4 -> Dialogs.reminder(this, tk) { load() }
                 5 -> statusMenu(tk)
-                6 -> Dialogs.merge(this, tk) { load() }
-                7 -> Export.person(this, tk, msgs)
-                8 -> Dialogs.phone(this, tk) { load() }
-                9 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
+                6 -> history(tk)
+                7 -> Dialogs.merge(this, tk) { load() }
+                8 -> Export.person(this, tk, msgs)
+                9 -> Dialogs.phone(this, tk) { load() }
+                10 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
+                11 -> if (tk.archived) Thread { val ok = Archive.restore(this, tk); ui.post {
+                        Toast.makeText(this, if (ok) "הפנייה חזרה לרשימה, בסטטוס בטיפול" else "לא הצלחתי להחזיר. נסה שוב.", Toast.LENGTH_LONG).show(); load() } }.start()
+                    else AlertDialog.Builder(this, Style.dialogTheme()).setTitle("להעביר לארכיון?")
+                        .setMessage("הפנייה תיסגר ותוסתר מהרשימה. שום דבר לא נמחק: היא נשמרת בגיליון ואפשר להחזיר אותה.")
+                        .setPositiveButton("העברה לארכיון") { _, _ -> Thread { val line = Archive.moveNow(this, tk); ui.post { Toast.makeText(this, line, Toast.LENGTH_LONG).show(); finish() } }.start() }
+                        .setNegativeButton("ביטול", null).show()
             }
         }.show()
+    }
+
+    /** All the earlier tickets of the same person, from the whole history. */
+    private fun history(tk: Fs.Ticket) {
+        Toast.makeText(this, "מחפש פניות קודמות...", Toast.LENGTH_SHORT).show()
+        Thread {
+            val all = Fs.allTickets(this)
+            val mine = all?.filter { it.id != tk.id && Archive.samePerson(tk, it) }?.sortedByDescending { Archive.millis(it.updated) }
+            ui.post {
+                if (mine == null) { Toast.makeText(this, "אין חיבור כרגע", Toast.LENGTH_LONG).show(); return@post }
+                if (mine.isEmpty()) { AlertDialog.Builder(this, Style.dialogTheme()).setTitle("פניות קודמות").setMessage("אין לו פניות קודמות.").setPositiveButton("סגירה", null).show(); return@post }
+                val rows = mine.map { o -> Export.local(o.updated, "dd/MM/yyyy") + " · " + (Fs.ONE[o.status] ?: o.status) + (if (o.archived) " · בארכיון" else "") + "\n" + o.summary.ifBlank { o.lastText }.take(80) }
+                AlertDialog.Builder(this, Style.dialogTheme()).setTitle("פניות קודמות של ${tk.name} (${mine.size})")
+                    .setItems(rows.toTypedArray()) { _, i -> startActivity(android.content.Intent(this, TicketActivity::class.java).putExtra("id", mine[i].id)) }
+                    .setNegativeButton("סגירה", null).show()
+            }
+        }.start()
     }
 
     private fun statusMenu(tk: Fs.Ticket) {

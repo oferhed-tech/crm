@@ -23,9 +23,9 @@ object Export {
         return f
     }
 
-    private fun share(c: Context, f: File, title: String) {
+    fun share(c: Context, f: File, title: String, mime: String = "text/csv") {
         val uri = FileProvider.getUriForFile(c, c.packageName + ".files", f)
-        val i = Intent(Intent.ACTION_SEND).setType("text/csv").putExtra(Intent.EXTRA_STREAM, uri)
+        val i = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
             .putExtra(Intent.EXTRA_SUBJECT, title).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         c.startActivity(Intent.createChooser(i, "ייצוא לאקסל").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }

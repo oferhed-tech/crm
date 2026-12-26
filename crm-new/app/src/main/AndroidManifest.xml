@@ -21,7 +21,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_app"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:label="המוקד שלי"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
@@ -39,6 +40,9 @@
 
         <activity
             android:name=".TicketActivity"
+            android:exported="false" />
+        <activity
+            android:name=".ArchiveActivity"
             android:exported="false" />
 
         <activity
