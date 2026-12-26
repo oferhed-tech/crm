@@ -30,6 +30,7 @@ class WizardActivity : Activity() {
     private lateinit var page: LinearLayout
     private lateinit var back: Button
     private lateinit var next: Button
+    private lateinit var skip: Button
     private val save = ArrayList<() -> Unit>()
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -57,7 +58,9 @@ class WizardActivity : Activity() {
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         back = btn("סגירה") { if (step == 0) finishWizard() else { commit(); step--; draw() } }
         next = btn("הבא") { commit(); if (step == STEPS - 1) finishWizard() else { step++; draw() } }
+        skip = btn("דלג") { save.clear(); if (step == STEPS - 1) finishWizard() else { step++; draw() } }
         nav.addView(back, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        nav.addView(skip, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
         nav.addView(next, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(nav)
         setContentView(root)
@@ -79,13 +82,15 @@ class WizardActivity : Activity() {
         page.removeAllViews()
         back.text = if (step == 0) "סגירה" else "חזרה"
         next.text = if (step == STEPS - 1) "סיום" else "הבא"
+        skip.visibility = if (step == 0) View.GONE else View.VISIBLE
+        skip.text = if (step == STEPS - 1) "דלג וסיום" else "דלג"
         fun title(h: String, p: String) {
             page.addView(text(24f, true).apply { text = h })
             page.addView(text(15f, color = Style.T.muted).apply { text = p; setPadding(0, dp(6), 0, dp(10)) })
         }
         when (step) {
             0 -> {
-                title("ברוך הבא להמוקד שלי", "כמה צעדים קצרים והכול מוכן. אפשר לשנות כל דבר אחר כך בהגדרות, ושום דבר שכבר שמור לא נמחק.")
+                title("ברוך הבא להמוקד שלי", "כמה צעדים קצרים והכול מוכן. כל שלב אפשר לדלג ולמלא אחר כך בהגדרות, ושום דבר שכבר שמור לא נמחק.")
                 val me = edit("איך לקרוא לך", Profile.me(this))
                 val org = edit("איפה אתה עובד, במילים קצרות", Profile.org(this))
                 page.addView(me); page.addView(org)
