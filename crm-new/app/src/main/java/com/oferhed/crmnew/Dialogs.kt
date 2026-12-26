@@ -75,8 +75,9 @@ object Dialogs {
                 AlertDialog.Builder(a, Style.dialogTheme()).setTitle("לאיזו מחלקה?")
                     .setItems(names) { _, i ->
                         Thread {
+                            val snap = Undo.take(a, t.id)
                             val ok = Fs.updateTicket(a, t.id, mapOf("div" to opts[i].first, "dep" to opts[i].second, "divManual" to true))
-                            ui.post { if (ok) done() else Toast.makeText(a, "לא נשמר", Toast.LENGTH_SHORT).show() }
+                            ui.post { if (ok) { Undo.offer(a, "המחלקה שונתה", snap) { done() }; done() } else Toast.makeText(a, "לא נשמר", Toast.LENGTH_SHORT).show() }
                         }.start()
                     }.setNegativeButton("ביטול", null).show()
             }
@@ -134,6 +135,8 @@ object Dialogs {
                 val c = dept.contacts.filter { it.second.isNotBlank() }.getOrNull(person) ?: return@setPositiveButton
                 Wa.open(a, c.second, msg.text.toString(), business = true)
                 Thread {
+                    // the WhatsApp to the department has gone out; undo returns only the ticket to how it was
+                    Undo.later("הועברה ל${dept.name}", Undo.take(a, t.id))
                     Fs.updateTicket(a, t.id, mapOf("status" to "dept", "note" to "הועברה ל${dept.name} (${c.first}) ב-${hhmm()}"))
                     Fs.addNote(a, t.id, "הועבר ל${dept.name} (${c.first}): ${msg.text.toString().take(500)}")
                     ui.post { done() }
@@ -217,7 +220,8 @@ object Dialogs {
                         AlertDialog.Builder(a, Style.dialogTheme())
                             .setMessage("כל ההודעות של \"${other.name}\" יעברו לפנייה של \"${t.name}\", והודעות חדשות משני השמות ייכנסו לכאן.")
                             .setPositiveButton("איחוד") { _, _ ->
-                                Thread { val ok = Fs.merge(a, other, t); ui.post { Toast.makeText(a, if (ok) "אוחד" else "האיחוד לא הצליח", Toast.LENGTH_SHORT).show(); done() } }.start()
+                                Thread { val snap = Undo.takeMerge(a, other.id, t.id); val ok = Fs.merge(a, other, t)
+                                    ui.post { Toast.makeText(a, if (ok) "אוחד" else "האיחוד לא הצליח", Toast.LENGTH_SHORT).show(); if (ok) Undo.offer(a, "אוחד", snap) { done() }; done() } }.start()
                             }.setNegativeButton("ביטול", null).show()
                     }.setNegativeButton("ביטול", null).show()
             }

@@ -40,6 +40,8 @@ class TicketActivity : Activity() {
         textSize = size; setTextColor(color); if (bold) typeface = Style.title(); textDirection = View.TEXT_DIRECTION_RTL
     }
 
+    override fun onResume() { super.onResume(); Undo.showPending(this) { load() } }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         Style.apply(this, false)
         super.onCreate(savedInstanceState)
@@ -179,11 +181,11 @@ class TicketActivity : Activity() {
                 10 -> Export.person(this, tk, msgs)
                 11 -> Dialogs.phone(this, tk) { load() }
                 12 -> { Filter.setFamily(this, Filter.family(this) + tk.name); Toast.makeText(this, "נוסף. הודעות ממנו לא ייפתחו כפניות.", Toast.LENGTH_LONG).show() }
-                13 -> if (tk.archived) Thread { val ok = Archive.restore(this, tk); ui.post {
+                13 -> if (tk.archived) Thread { val snap = Undo.take(this, tk.id); val ok = Archive.restore(this, tk); ui.post { if (ok) Undo.offer(this, "הוחזרה מהארכיון", snap) { load() }
                         Toast.makeText(this, if (ok) "הפנייה חזרה לרשימה, בסטטוס בטיפול" else "לא הצלחתי להחזיר. נסה שוב.", Toast.LENGTH_LONG).show(); load() } }.start()
                     else AlertDialog.Builder(this, Style.dialogTheme()).setTitle("להעביר לארכיון?")
                         .setMessage("הפנייה תיסגר ותוסתר מהרשימה. שום דבר לא נמחק: היא נשמרת בגיליון ואפשר להחזיר אותה.")
-                        .setPositiveButton("העברה לארכיון") { _, _ -> Thread { val line = Archive.moveNow(this, tk); ui.post { Toast.makeText(this, line, Toast.LENGTH_LONG).show(); finish() } }.start() }
+                        .setPositiveButton("העברה לארכיון") { _, _ -> Thread { val snap = Undo.take(this, tk.id); val line = Archive.moveNow(this, tk); Undo.later("עברה לארכיון", snap); ui.post { Toast.makeText(this, line, Toast.LENGTH_LONG).show(); finish() } }.start() }
                         .setNegativeButton("ביטול", null).show()
             }
         }.show()
@@ -233,14 +235,16 @@ class TicketActivity : Activity() {
     private fun done() {
         val tk = t ?: return
         Thread {
+            val snap = Undo.take(this, tk.id)
             val ok = Fs.updateTicket(this, tk.id, mapOf("status" to "closed", "note" to "סומנה כטופל"))
-            ui.post { if (ok) Dialogs.howClosed(this, tk) { load() } else Toast.makeText(this, "לא נשמר", Toast.LENGTH_SHORT).show() }
+            ui.post { if (ok) { Undo.offer(this, "סומנה כטופל", snap) { load() }; Dialogs.howClosed(this, tk) { load() } } else Toast.makeText(this, "לא נשמר", Toast.LENGTH_SHORT).show() }
         }.start()
     }
 
     private fun setStatus(s: String, why: String) {
         val tk = t ?: return
-        Thread { val ok = Fs.updateTicket(this, tk.id, mapOf("status" to s, "note" to why)); ui.post { if (!ok) Toast.makeText(this, "לא נשמר", Toast.LENGTH_SHORT).show(); load() } }.start()
+        Thread { val snap = Undo.take(this, tk.id); val ok = Fs.updateTicket(this, tk.id, mapOf("status" to s, "note" to why))
+            ui.post { if (!ok) Toast.makeText(this, "לא נשמר", Toast.LENGTH_SHORT).show() else Undo.offer(this, "הסטטוס שונה ל\"${Fs.ONE[s] ?: s}\"", snap) { load() }; load() } }.start()
     }
 
     /** The resident's number: saved on the ticket, or found once in the phone's contacts (with permission). */

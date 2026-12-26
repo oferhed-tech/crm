@@ -325,6 +325,52 @@ object Fs {
         ok
     } catch (e: Exception) { false }
 
+    // ---------- undo ----------
+
+    /** A ticket's stored fields exactly as they are now (null: no such ticket or no connection). */
+    fun rawTicket(c: Context, id: String): JSONObject? = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val r = http("GET", "$BASE/tickets/$id", null, tok)
+        if (r.code in 200..299) JSONObject(r.body).optJSONObject("fields") ?: JSONObject() else null
+    } catch (e: Exception) { null }
+
+    /** Writes a ticket back with exactly these fields (creates it again if it was merged away). */
+    fun putRaw(c: Context, id: String, fields: JSONObject): Boolean = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val w = JSONObject().put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", fields))
+        val ok = http("POST", "$BASE:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
+        if (ok) dropIndex()
+        ok
+    } catch (e: Exception) { false }
+
+    /** The message documents of a ticket (full names). */
+    fun messageNames(c: Context, ticketId: String): List<String>? = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val q = JSONObject().put("structuredQuery", JSONObject()
+            .put("from", JSONArray().put(JSONObject().put("collectionId", "messages")))
+            .put("where", JSONObject().put("fieldFilter", JSONObject()
+                .put("field", JSONObject().put("fieldPath", "ticket")).put("op", "EQUAL").put("value", str(ticketId))))
+            .put("select", JSONObject().put("fields", JSONArray().put(JSONObject().put("fieldPath", "ticket"))))
+            .put("limit", 5000))
+        val r = http("POST", "$BASE:runQuery", q.toString(), tok)
+        if (r.code !in 200..299) throw RuntimeException()
+        val arr = JSONArray(r.body)
+        (0 until arr.length()).mapNotNull { arr.getJSONObject(it).optJSONObject("document")?.optString("name") }
+    } catch (e: Exception) { null }
+
+    /** Points these messages at another ticket. */
+    fun moveMessages(c: Context, names: List<String>, toId: String): Boolean = try {
+        val tok = token(c) ?: throw RuntimeException()
+        for (chunk in names.chunked(200)) {
+            val writes = JSONArray()
+            for (n in chunk) writes.put(JSONObject()
+                .put("update", JSONObject().put("name", n).put("fields", JSONObject().put("ticket", str(toId))))
+                .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("ticket"))))
+            if (http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok).code !in 200..299) throw RuntimeException()
+        }
+        true
+    } catch (e: Exception) { false }
+
     // ---------- who a name belongs to ----------
 
     data class Idx(val id: String, val name: String, val status: String, val phone: String, val updated: String = "")

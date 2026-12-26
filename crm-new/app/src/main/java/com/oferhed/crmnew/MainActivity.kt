@@ -106,7 +106,6 @@ class MainActivity : Activity() {
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         top.addView(text(16f, true, Style.T.accent).apply { this.text = "המוקד שלי"; letterSpacing = 0.02f }, LinearLayout.LayoutParams(0, -2, 1f))
-        top.addView(round("🎤") { listen() }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(6) })
         top.addView(round("⋮") { menu() }, LinearLayout.LayoutParams(dp(40), dp(40)))
         header.addView(top)
         summary = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -186,6 +185,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume(); running = true; tick()
+        Undo.showPending(this) { refresh() }
         if (tab == "follow") loadFollow() else Thread { Fs.followUps(this)?.let { FollowUps.rescheduleAll(this, it) } }.start()
     }
 
@@ -440,9 +440,10 @@ class MainActivity : Activity() {
 
     private fun closeTicket(t: Fs.Ticket) {
         Thread {
+            val snap = Undo.take(this, t.id)
             val ok = Fs.updateTicket(this, t.id, mapOf("status" to "closed", "note" to "סומנה כטופל"))
             ui.post {
-                if (ok) Dialogs.howClosed(this, t) { refresh() }
+                if (ok) { Undo.offer(this, "סומנה כטופל", snap) { refresh() }; Dialogs.howClosed(this, t) { refresh() } }
                 else { Toast.makeText(this, "לא נשמר", Toast.LENGTH_LONG).show(); refresh() }
             }
         }.start()
@@ -551,7 +552,7 @@ class MainActivity : Activity() {
                 this.text = label; textSize = 13.5f; gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(8), 0, dp(8))
                 setTextColor(if (primary) Style.T.onAccent else Style.T.text)
                 background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (primary) Style.T.accent else Style.T.soft) }
-                setOnClickListener { isEnabled = false; Thread { val ok = f(); ui.post { if (ok) row.visibility = View.GONE else { isEnabled = true; Toast.makeText(this@MainActivity, "לא נשמר, אין חיבור", Toast.LENGTH_SHORT).show() } } }.start() }
+                setOnClickListener { isEnabled = false; Thread { val snap = Undo.take(this@MainActivity, t.id); val ok = f(); ui.post { if (ok) { row.visibility = View.GONE; Undo.offer(this@MainActivity, if (primary) "הוחזרה לפניות" else "נשארה בארכיון", snap) { refresh() } } else { isEnabled = true; Toast.makeText(this@MainActivity, "לא נשמר, אין חיבור", Toast.LENGTH_SHORT).show() } } }.start() }
             }
             acts.addView(act("להשאיר", false) { Archive.keep(this, t) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
             acts.addView(act("להחזיר לפניות", true) { Archive.restore(this, t, "new") }, LinearLayout.LayoutParams(0, -2, 1f))

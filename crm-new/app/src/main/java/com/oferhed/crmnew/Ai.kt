@@ -25,7 +25,7 @@ object Ai {
 
     /** The jobs the AI does; each can go to Gemini or to Claude. Writing out voice messages is Gemini only. */
     val JOBS = listOf("filter" to "סינון: האם זו פנייה", "classify" to "סיווג למחלקה וסיכום", "draft" to "טיוטות תשובה והעברה",
-        "task" to "עדיפות למשימות מנהל", "voice" to "פקודות קוליות")
+        "task" to "עדיפות למשימות מנהל")
 
     /** gemini | claude | gpt | split (each job by its own choice). */
     fun mode(c: Context): String = prefs(c).getString("mode", "gemini") ?: "gemini"
