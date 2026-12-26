@@ -297,6 +297,18 @@ class TicketActivity : Activity() {
                 }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
                 continue
             }
+            if (x.source == "שיחה מוקלטת") {
+                val (shown, rec) = CallRecs.split(x.text)
+                val box = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8))
+                    background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Style.T.soft); setStroke(dp(1), Style.GOLD) }
+                }
+                box.addView(text(14.5f).apply { this.text = shown })
+                box.addView(text(10f, color = Style.T.muted).apply { this.text = Export.local(x.at, "HH:mm") })
+                if (rec != null) box.addView(text(13.5f, true, Style.T.accent).apply { this.text = "▶ שמע הקלטה"; setPadding(0, dp(4), 0, 0); setOnClickListener { CallRecs.play(this@TicketActivity, rec) } })
+                list.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+                continue
+            }
             val mine = Profile.isMe(this, x.sender)
             val bubble = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL

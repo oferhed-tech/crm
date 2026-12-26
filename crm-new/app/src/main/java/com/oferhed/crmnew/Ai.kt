@@ -384,6 +384,31 @@ object Ai {
         }
     } catch (e: Exception) { null }
 
+    /** A short summary (in Hebrew) of a recorded phone call. Null when Gemini can't make one now. */
+    fun callSummary(c: Context, audio: java.io.File, mime: String): String? {
+        val key = geminiKey(c)
+        if (key.isBlank() || !audio.exists() || audio.length() < 1000) return null
+        val prompt = """זו הקלטה של שיחת טלפון עם תושב. כתוב סיכום קצר בעברית, 2 עד 4 משפטים, בטקסט רגיל:
+מה התושב ביקש או סיפר, מה נאמר לו, ומה סוכם להמשך (מי, מה, עד מתי) אם נאמר.
+אל תמציא פרטים. אם אין בשיחה שום בקשה, כתוב שזו שיחה חברית בלי בקשה. אם אין דיבור, כתוב רק: (אין דיבור בהקלטה)"""
+        val part = if (audio.length() < 14_000_000) JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
+                .put("data", android.util.Base64.encodeToString(audio.readBytes(), android.util.Base64.NO_WRAP)))
+            else JSONObject().put("fileData", JSONObject().put("mimeType", mime).put("fileUri", uploadToGemini(key, audio, mime) ?: return null))
+        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
+                .put(JSONObject().put("text", prompt)).put(part))))
+            .put("generationConfig", JSONObject().put("temperature", 0.2)).toString().toByteArray(Charsets.UTF_8)
+        for (model in models(key).take(3)) {
+            try {
+                val r = geminiPost("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent", key, body, "application/json; charset=utf-8")
+                if (r.first !in 200..299) continue
+                val parts = JSONObject(r.second).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                val t = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }.trim()
+                if (t.isNotEmpty()) return t.take(1500)
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
     /** A protocol (in Hebrew) of a recorded meeting. Null when Gemini can't make one now. */
     fun protocol(c: Context, audio: java.io.File, mime: String, title: String, whenText: String): String? {
         val key = geminiKey(c)

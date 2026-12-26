@@ -131,6 +131,9 @@ class WizardActivity : Activity() {
                 if (Build.VERSION.SDK_INT >= 33) perm("התראות של האפליקציה", "למשימות דחופות ולתזכורות",
                     checkSelfPermission("android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 32) }
+                perm("שיחות מוקלטות (רשות)", "רק שיחות שתבחר להקליט: בוחרים פעם אחת את תיקיית ההקלטות, בסמסונג בדרך כלל Recordings/Call", CallRecs.isOn(this)) {
+                    try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, CallRecs.initialUri()), 36) }
+                    catch (e: Exception) { Toast.makeText(this, "בחירת התיקייה לא נפתחה", Toast.LENGTH_SHORT).show() } }
                 perm("תמלול הודעות קוליות (רשות)", "בוחרים פעם אחת את תיקיית ההודעות הקוליות של וואטסאפ עסקי", VoiceNotes.isOn(this)) {
                     try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, VoiceNotes.initialUri(true)), 33) }
                     catch (e: Exception) { Toast.makeText(this, "בחירת התיקייה לא נפתחה", Toast.LENGTH_SHORT).show() } }
@@ -214,6 +217,11 @@ class WizardActivity : Activity() {
         if (requestCode == Boxes.PICK_GMAIL && resultCode == RESULT_OK) { Boxes.picked(this, data) { draw() }; return }
         if (requestCode == Boxes.PICK_MANAGER && resultCode == RESULT_OK) {
             if (Boxes.pickedManager(this, data?.data) != null) Toast.makeText(this, "המנהל נבחר", Toast.LENGTH_SHORT).show()
+            draw(); return
+        }
+        if (requestCode == 36 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            try { CallRecs.set(this, uri); Toast.makeText(this, "שיחות מוקלטות: פעיל", Toast.LENGTH_SHORT).show() } catch (e: Exception) {}
             draw(); return
         }
         if (requestCode == 33 && resultCode == RESULT_OK) {

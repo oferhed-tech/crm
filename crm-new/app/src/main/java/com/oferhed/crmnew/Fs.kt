@@ -95,7 +95,7 @@ object Fs {
     /** Which app a message came from: a short kind for the ticket, a label for the message. */
     fun kindOf(pkg: String) = when (pkg) {
         Profile.GMAIL, Profile.OUTLOOK -> "mail"
-        "call" -> "call"
+        "call", "callrec" -> "call"
         "manual", "voice" -> "note"
         else -> "wa"
     }
@@ -106,6 +106,7 @@ object Fs {
         Profile.GMAIL -> "ג'ימייל"
         Profile.OUTLOOK -> "אאוטלוק"
         "call" -> "שיחה"
+        "callrec" -> "שיחה מוקלטת"
         "manual" -> "ידני"
         "voice" -> "פקודה קולית"
         else -> pkg
@@ -251,7 +252,7 @@ object Fs {
             val a = f.optJSONObject(k)?.optJSONObject("arrayValue")?.optJSONArray("values") ?: return emptyList()
             return (0 until a.length()).mapNotNull { a.getJSONObject(it).optString("stringValue").takeIf { v -> v.isNotEmpty() } }
         }
-        return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText"), s("source"), n("count"),
+        return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText").substringBefore("\n[הקלטה]"), s("source"), n("count"),
             f.optJSONObject("updatedAt")?.optString("timestampValue") ?: "", normStatus(s("status")), s("div"), s("dep"),
             s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"), b("autoArch"))
     }

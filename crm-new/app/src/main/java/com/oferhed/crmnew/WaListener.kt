@@ -47,6 +47,7 @@ class WaListener : NotificationListenerService() {
         try {
             // keeps the sheet (and Gmail read directly) in sync even when the app is closed
             SheetSync.bg(applicationContext)
+            CallRecs.scan(applicationContext)
             val n = sbn.notification ?: return
             if (sbn.packageName in DIALERS) { call(sbn, n); return }
             if (sbn.packageName in MAIL) { mail(sbn, n); return }

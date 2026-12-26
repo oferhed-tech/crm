@@ -273,6 +273,7 @@ class MainActivity : Activity() {
                 try { SheetSync.maybe(this) } catch (_: Exception) {}
                 try { if (Filter.familySweep(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
                 try { if (Enricher.sweepFriendly(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
+                try { CallRecs.scan(this) } catch (_: Exception) {}
                 try { if (Archive.step(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
             }
         }.start()
@@ -1170,6 +1171,11 @@ class MainActivity : Activity() {
         inner.addView(btn(if (VoiceNotes.isOn(this)) "הוספת תיקייה נוספת" else "בחירת התיקייה של וואטסאפ עסקי") { pickVoice(true) })
         inner.addView(btn("בחירת התיקייה של וואטסאפ רגיל") { pickVoice(false) })
         if (VoiceNotes.isOn(this)) inner.addView(btn("ביטול התמלול") { VoiceNotes.clear(this); buildSettings() })
+        inner.addView(h("שיחות מוקלטות"))
+        inner.addView(small(if (CallRecs.isOn(this)) "פעיל. תיקייה: ${CallRecs.folderName(this)}. שיחה שבחרת להקליט מקבלת סיכום מג'מיני ונכנסת לפנייה של אותו אדם."
+            else "רק שיחות שאתה בוחר להקליט באפליקציית הטלפון. בוחרים פעם אחת את תיקיית ההקלטות (בסמסונג בדרך כלל Recordings/Call)."))
+        inner.addView(btn(if (CallRecs.isOn(this)) "בחירת תיקייה אחרת" else "בחירת תיקיית הקלטות השיחות") { pickCallRecs() })
+        if (CallRecs.isOn(this)) inner.addView(btn("ביטול קריאת ההקלטות") { CallRecs.clear(this); buildSettings() })
 
         inner.addView(h("חלון לגיליון גוגל"))
         inner.addView(small("הפניות והמשימות נכתבות לגיליון בדרייב שלך כל כמה דקות. מי שיש לו גישה לגיליון, גם סוכן בינה מלאכותית, יכול לקרוא אותן ולבקש שינוי סטטוס, הערה או מחלקה בלשונית \"בקשות שינוי\". מהגיליון אי אפשר לשלוח הודעה לאף אחד."))
@@ -1255,6 +1261,11 @@ class MainActivity : Activity() {
             if (mt != null && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startRecord(mt) }
     }
 
+    private fun pickCallRecs() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, CallRecs.initialUri())
+        try { startActivityForResult(i, 13) } catch (e: Exception) { Toast.makeText(this, "בחירת התיקייה לא נפתחה", Toast.LENGTH_SHORT).show() }
+    }
+
     private fun pickVoice(business: Boolean) {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, VoiceNotes.initialUri(business))
         try { startActivityForResult(i, 12) } catch (e: Exception) { Toast.makeText(this, "בחירת התיקייה לא נפתחה", Toast.LENGTH_SHORT).show() }
@@ -1289,6 +1300,12 @@ class MainActivity : Activity() {
                 } catch (_: Exception) {}
             }
             11 -> data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { heard(it) }
+            13 -> {
+                val uri = data?.data ?: return
+                try { CallRecs.set(this, uri); Toast.makeText(this, "מעכשיו שיחות שתקליט ייכנסו לפניות עם סיכום", Toast.LENGTH_LONG).show() }
+                catch (e: Exception) { Toast.makeText(this, "לא הצלחתי לשמור את התיקייה", Toast.LENGTH_LONG).show() }
+                if (tab == "settings") buildSettings()
+            }
             12 -> {
                 val uri = data?.data ?: return
                 Toast.makeText(this, if (VoiceNotes.add(this, uri)) "תמלול הודעות קוליות פעיל" else "זו לא תיקיית ההודעות הקוליות של וואטסאפ", Toast.LENGTH_LONG).show()
