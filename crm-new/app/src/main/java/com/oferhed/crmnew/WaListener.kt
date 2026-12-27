@@ -116,30 +116,74 @@ class WaListener : NotificationListenerService() {
     private fun mail(sbn: StatusBarNotification, n: Notification) {
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         val ex = n.extras ?: return
-        val sender = clean(ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return)
+        val title = clean(ex.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: return)
         val app = applicationContext
         val gmail = sbn.packageName == Profile.GMAIL
         val appName = if (gmail) "ג'ימייל" else "אאוטלוק"
-        if (sender.isEmpty() || COUNT_TITLE.containsMatchIn(sender) || sender in setOf("Gmail", "Outlook")) {
-            if (sender.isNotEmpty()) MailLog.note(app, "$appName: דילגתי על התראה מסכמת (\"$sender\")"); return
-        }
         val account = ex.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
         // Outlook works like WhatsApp: every mail notification comes in, whatever account it names
         val box = if (gmail) Profile.boxFor(app, sbn.packageName, account) else null
-        if (box == null && gmail) { MailLog.note(app, "$appName מ-$sender: דילגתי, התיבה לא מוגדרת באפליקציה"); return }
+        if (box == null && gmail) { MailLog.note(app, "$appName מ-$title: דילגתי, התיבה לא מוגדרת באפליקציה"); return }
         // Gmail read directly: the notice only says a mail came, the script brings it in full
-        if (box != null && SheetSync.gmailLive(app, box)) { SheetSync.bg(app, soon = true); MailLog.note(app, "$appName מ-$sender: ייקלט ישירות דרך הגיליון"); return }
-        val text = clean((ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty())
-        if (text.isEmpty()) { MailLog.note(app, "$appName מ-$sender: דילגתי, אין טקסט בהתראה"); return }
-        val pkg = if (gmail) Profile.GMAIL else Profile.OUTLOOK
+        if (box != null && SheetSync.gmailLive(app, box)) { SheetSync.bg(app, soon = true); MailLog.note(app, "$appName מ-$title: ייקלט ישירות דרך הגיליון"); return }
         val at = sbn.postTime
+
+        // several mails in one notification ("3 new emails"): each line is one mail, taken on its own
+        if (title.isEmpty() || COUNT_TITLE.containsMatchIn(title) || title in setOf("Gmail", "Outlook")) {
+            val lines = ex.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            if (lines.isNullOrEmpty()) { if (title.isNotEmpty()) MailLog.note(app, "$appName: התראה על כמה מיילים בלי פירוט (\"$title\")"); return }
+            var took = 0
+            for (line in lines) {
+                val (from, what) = splitLine(line) ?: continue
+                take(app, appName, from, what, at); took++
+            }
+            MailLog.note(app, "$appName: התראה על כמה מיילים, נלקחו $took מתוך ${lines.size}")
+            return
+        }
+        val text = clean((ex.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty())
+        if (text.isEmpty()) { MailLog.note(app, "$appName מ-$title: דילגתי, אין טקסט בהתראה"); return }
+        take(app, appName, title, text, at)
+    }
+
+    /** One mail: family is skipped, the manager's own mail goes to manager tasks (by sender only), the rest is judged. */
+    private fun take(app: android.content.Context, appName: String, sender: String, text: String, at: Long) {
+        val pkg = if (appName == "ג'ימייל") Profile.GMAIL else Profile.OUTLOOK
+        // the same mail can come once in a "several mails" notification and again on its own
+        val key = sender + "|" + text.take(120)
+        synchronized(mailsDone) {
+            val now = System.currentTimeMillis()
+            mailsDone.entries.removeAll { now - it.value > 6 * 3_600_000L }
+            if (mailsDone.containsKey(key)) return
+            mailsDone[key] = now
+        }
         Thread {
             if (Filter.isFamily(app, sender)) { MailLog.note(app, "$appName מ-$sender: משפחה וחברים, לא נקלט"); return@Thread }
-            if (Profile.isManager(app, sender, account)) { Tasks.fromManager(app, text, "mail", sender); MailLog.note(app, "$appName מ-$sender: נכנס למשימות מנהל"); return@Thread }
+            // the manager by who sent it, never by the mailbox it came to (a mail to the manager's box is a request like any other)
+            if (Profile.isManager(app, sender)) { Tasks.fromManager(app, text, "mail", sender); MailLog.note(app, "$appName מ-$sender: נכנס למשימות מנהל"); return@Thread }
             Filter.incoming(app, sender, "מייל: " + text.take(3000), pkg, at)
             MailLog.note(app, "$appName מ-$sender: התקבל ונבדק עכשיו")
             try { Filter.process(app) } catch (_: Exception) {}
         }.start()
+    }
+
+    private val mailsDone = LinkedHashMap<String, Long>()
+
+    /** A line of a "several mails" notification: the sender is the bold part at its start; else up to a wide gap or a colon. */
+    private fun splitLine(line: CharSequence?): Pair<String, String>? {
+        if (line == null) return null
+        val all = line.toString()
+        if (line is android.text.Spanned) {
+            val bold = line.getSpans(0, line.length, android.text.style.StyleSpan::class.java)
+                .filter { it.style and android.graphics.Typeface.BOLD != 0 && line.getSpanStart(it) == 0 }
+                .maxByOrNull { line.getSpanEnd(it) }
+            if (bold != null) {
+                val end = line.getSpanEnd(bold)
+                val from = clean(all.substring(0, end)); val what = clean(all.substring(end))
+                if (from.isNotEmpty() && what.isNotEmpty()) return from to what
+            }
+        }
+        val m = Regex("^(.{2,60}?)(?:\\s{2,}|\\t|:\\s)(.+)$").find(clean(all)) ?: return null
+        return m.groupValues[1].trim() to m.groupValues[2].trim()
     }
 
     private val callsDone = LinkedHashSet<String>()
