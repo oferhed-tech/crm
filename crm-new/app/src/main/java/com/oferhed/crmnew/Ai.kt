@@ -210,8 +210,12 @@ object Ai {
     fun transcriber(c: Context): String = prefs(c).getString("transcriber", "gemini") ?: "gemini"
     fun setTranscriber(c: Context, p: String) = prefs(c).edit().putString("transcriber", p).apply()
 
+    /** True when the last Gemini write-out failed because Gemini was busy or over its free limit. */
+    @Volatile var transcribeBusy = false
+
     private fun transcribeGemini(c: Context, audio: ByteArray, mime: String): String? {
         val key = geminiKey(c)
+        transcribeBusy = false
         if (key.isBlank()) return null
         for (model in models(key).take(3)) {
             try {
@@ -229,8 +233,9 @@ object Ai {
                 val code = conn.responseCode
                 val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
                 conn.disconnect()
-                if (code !in 200..299) continue
+                if (code !in 200..299) { if (code == 429 || code == 503 || code == 500) transcribeBusy = true; continue }
                 val parts = JSONObject(text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                transcribeBusy = false
                 return (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }.trim().take(4000)
             } catch (_: Exception) {}
         }

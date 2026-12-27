@@ -28,7 +28,7 @@ object VoiceNotes {
     private const val KEY_DONE = "done"            // voice messages already handled (sender|time), so a repeated notification adds nothing
     private const val MAX_USED = 300
     private const val MAX_BYTES = 3_000_000L        // about 20 minutes of WhatsApp voice
-    private const val WAIT_MS = 45_000L              // how long to wait for the recording to appear
+    private const val WAIT_MS = 3 * 60_000L          // how long to wait for the recording to appear (each minute, up to 3)
     private const val LOOK_BACK_MS = 3 * 60_000L     // recordings saved shortly before the notification count too
 
     private val VOICE = Regex("(?:הודעה קולית|voice message|הקלטה)[^()]*\\((\\d{1,2}):(\\d{2})\\)", RegexOption.IGNORE_CASE)
@@ -108,8 +108,17 @@ object VoiceNotes {
             try {
                 val audio = find(ctx, trees, sec, timestamp)
                 if (audio != null) {
-                    val words = Ai.transcribe(ctx, audio, "audio/ogg")
+                    // Gemini busy: try again each minute, up to 3 times; then the message says so
+                    var words: String? = null
+                    var busy = false
+                    for (round in 1..3) {
+                        words = Ai.transcribe(ctx, audio, "audio/ogg")
+                        busy = Ai.transcribeBusy
+                        if (!words.isNullOrBlank() || !busy) break
+                        if (round < 3) Thread.sleep(60_000)
+                    }
                     if (!words.isNullOrBlank()) out = "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)}): $words"
+                    else if (busy) out = "$text\n(לא תומללה: ג'מיני עמוס כרגע. אפשר להאזין להודעה בוואטסאפ)"
                 }
             } catch (_: Exception) {}
             done(ctx, key)
@@ -141,7 +150,8 @@ object VoiceNotes {
                 remember(c, pick.id)
                 return bytes
             }
-            Thread.sleep(3_000)
+            // the first minute: a look every few seconds; then once a minute, up to 3 minutes
+            Thread.sleep(if (System.currentTimeMillis() - start < 60_000) 3_000 else 60_000)
         }
         return null
     }
