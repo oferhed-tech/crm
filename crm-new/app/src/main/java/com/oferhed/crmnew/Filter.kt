@@ -17,7 +17,12 @@ import org.json.JSONObject
  */
 object Filter {
     /** WhatsApp: minutes of quiet before a new person's messages are judged (Settings, default 3). Mail: judged at once. */
-    fun quietMin(c: Context) = prefs(c).getInt("quietMin", 3)
+    fun quietMin(c: Context): Int {
+        val p = prefs(c)
+        // the default was 3 minutes; it is now 1 (once: a value of 3 left from the old default becomes 1)
+        if (!p.getBoolean("quiet1", false)) { if (p.getInt("quietMin", 1) == 3) p.edit().putInt("quietMin", 1).apply(); p.edit().putBoolean("quiet1", true).apply() }
+        return p.getInt("quietMin", 1)
+    }
     fun setQuietMin(c: Context, m: Int) = prefs(c).edit().putInt("quietMin", m.coerceIn(0, 120)).apply()
     fun quietMs(c: Context) = quietMin(c) * 60_000L
     private fun waitFor(c: Context, pkg: String) = if (Fs.kindOf(pkg) == "mail") 0L else quietMs(c)

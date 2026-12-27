@@ -25,6 +25,7 @@ object VoiceNotes {
     private const val PREFS = "crmnew_voice"
     private const val KEY_TREES = "trees"
     private const val KEY_USED = "used"
+    private const val KEY_DONE = "done"            // voice messages already handled (sender|time), so a repeated notification adds nothing
     private const val MAX_USED = 300
     private const val MAX_BYTES = 3_000_000L        // about 20 minutes of WhatsApp voice
     private const val WAIT_MS = 45_000L              // how long to wait for the recording to appear
@@ -98,6 +99,9 @@ object VoiceNotes {
         val trees = trees(ctx)
         if (trees.isEmpty()) return false
         val key = "$sender|$timestamp"
+        // WhatsApp posts the chat's notification again with every new message: a voice message already
+        // handled is not looked for again, and no copy without the words goes in
+        if (key in (p(ctx).getStringSet(KEY_DONE, emptySet()) ?: emptySet())) return true
         if (!pending.add(key)) return true
         worker.execute {
             var out = text
@@ -108,6 +112,7 @@ object VoiceNotes {
                     if (!words.isNullOrBlank()) out = "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)}): $words"
                 }
             } catch (_: Exception) {}
+            done(ctx, key)
             pending.remove(key)
             try { then(out) } catch (_: Exception) {}
         }
@@ -146,6 +151,14 @@ object VoiceNotes {
         Thread.sleep(1_000)
         val again = size(c, r.uri)
         return again != null && again == r.size
+    }
+
+    @Synchronized
+    private fun done(c: Context, key: String) {
+        val all = (p(c).getStringSet(KEY_DONE, emptySet()) ?: emptySet()).toMutableList()
+        all.add(key)
+        while (all.size > MAX_USED) all.removeAt(0)
+        p(c).edit().putStringSet(KEY_DONE, all.toSet()).apply()
     }
 
     private fun remember(c: Context, id: String) {
