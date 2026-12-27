@@ -17,10 +17,45 @@ import java.util.TimeZone
  * which allow only this phone's anonymous user.
  */
 object Fs {
-    private const val API_KEY = "AIzaSyBGXNQSJtmD6WegUgV3v1wMOxIlntfwI8A"
-    private const val PROJECT = "crm-ofer-new"
-    private const val DB = "projects/$PROJECT/databases/(default)/documents"
-    private const val BASE = "https://firestore.googleapis.com/v1/$DB"
+    // Two separate systems in one app. "legacy": the first phone, exactly as it always was (crm-ofer-new,
+    // anonymous sign-in, nothing moved). "users": every new install (hamoked-users, Google sign-in,
+    // each user in his own locked area users/{uid}, only invited emails get in).
+    private const val LEGACY_KEY = "AIzaSyBGXNQSJtmD6WegUgV3v1wMOxIlntfwI8A"
+    private const val LEGACY_PROJECT = "crm-ofer-new"
+    const val USERS_KEY = "AIzaSyDPYxFDW47psdbo-Ya1Om4YYBzBTco7PpQ"
+    const val USERS_PROJECT = "hamoked-users"
+    /** The Google web client of hamoked-users: what Google sign-in on the phone asks a token for. */
+    const val WEB_CLIENT = "721012539508-4lffo0gsdjnak7roe3261f3eajqadp6c.apps.googleusercontent.com"
+
+    @Volatile private var modeCache: String? = null
+    @Volatile private var uidCache: String = ""
+
+    /** "legacy" for a phone that already had data before the new-user version, "users" for every new install. */
+    fun mode(c: Context): String {
+        modeCache?.let { return it }
+        val p = prefs(c)
+        var m = p.getString("mode", null)
+        if (m == null) {
+            m = if (p.getString("refresh", null) != null || !p.getString("uid", null).isNullOrEmpty()) "legacy" else "users"
+            p.edit().putString("mode", m).apply()
+        }
+        modeCache = m; uidCache = p.getString("uid", "") ?: ""
+        return m
+    }
+    fun isUsers(c: Context) = mode(c) == "users"
+    /** In the users system: signed in with Google (and so has a place of his own). */
+    fun signedIn(c: Context) = !isUsers(c) || !prefs(c).getString("refresh", null).isNullOrEmpty()
+    fun email(c: Context): String = prefs(c).getString("email", "") ?: ""
+
+    private val users get() = modeCache == "users"
+    private val API_KEY get() = if (users) USERS_KEY else LEGACY_KEY
+    private val PROJECT get() = if (users) USERS_PROJECT else LEGACY_PROJECT
+    private val ROOT get() = "projects/$PROJECT/databases/(default)/documents"
+    /** Where this user's documents live: the whole database in the old system, users/{uid} in the new one. */
+    private val DB get() = if (users) "$ROOT/users/$uidCache" else ROOT
+    private val BASE get() = "https://firestore.googleapis.com/v1/$DB"
+    /** commit and batchGet work on the whole database, in both systems. */
+    private val ROOTURL get() = "https://firestore.googleapis.com/v1/$ROOT"
 
     @Volatile var lastStatus: String = ""
 
@@ -54,7 +89,9 @@ object Fs {
     /** A valid ID token for this phone's anonymous user; signs up the first time. */
     @Synchronized
     fun token(c: Context): String? {
+        mode(c)
         val p = prefs(c)
+        if (users && p.getString("refresh", null).isNullOrEmpty()) { lastStatus = "צריך להיכנס עם חשבון גוגל"; return null }
         val now = System.currentTimeMillis()
         val tok = p.getString("idToken", null)
         if (tok != null && now < p.getLong("exp", 0)) return tok
@@ -72,9 +109,37 @@ object Fs {
         val rt = j.optString("refreshToken", j.optString("refresh_token"))
         val u = j.optString("localId", j.optString("user_id"))
         val secs = j.optString("expiresIn", j.optString("expires_in", "3600")).toLongOrNull() ?: 3600
+        if (u.isNotEmpty()) uidCache = u
         p.edit().putString("idToken", id).putString("refresh", rt).putString("uid", u)
             .putLong("exp", now + (secs - 120) * 1000).apply()
         return id
+    }
+
+    /** Google ID token -> a Firebase user in hamoked-users. Returns "" or what went wrong. */
+    fun signInGoogle(c: Context, googleIdToken: String): String {
+        mode(c)
+        val body = JSONObject().put("postBody", "id_token=$googleIdToken&providerId=google.com")
+            .put("requestUri", "http://localhost").put("returnIdpCredential", true).put("returnSecureToken", true)
+        val r = http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=$USERS_KEY", body.toString(), null)
+        if (r.code !in 200..299) return "הכניסה לא הצליחה (${r.code})"
+        val j = JSONObject(r.body)
+        val u = j.optString("localId"); uidCache = u
+        prefs(c).edit().putString("idToken", j.optString("idToken")).putString("refresh", j.optString("refreshToken"))
+            .putString("uid", u).putString("email", j.optString("email").lowercase())
+            .putLong("exp", System.currentTimeMillis() + ((j.optString("expiresIn", "3600").toLongOrNull() ?: 3600) - 120) * 1000).apply()
+        return ""
+    }
+
+    /** Is the signed-in email on the owner's invite list? null: could not check. */
+    fun invited(c: Context): Boolean? {
+        val tok = token(c) ?: return null
+        val r = http("GET", "https://firestore.googleapis.com/v1/projects/$USERS_PROJECT/databases/(default)/documents/invites/${email(c)}", null, tok)
+        return when (r.code) { in 200..299 -> true; 403, 404 -> false; else -> null }
+    }
+
+    fun signOut(c: Context) {
+        prefs(c).edit().remove("idToken").remove("refresh").remove("uid").remove("email").remove("exp").apply()
+        uidCache = ""
     }
 
     fun sha(s: String): String =
@@ -215,7 +280,7 @@ object Fs {
                     .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", "1")))
                     .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
                         JSONObject().put("values", JSONArray().put(str(kindOf(pkg))))))))
-        val r = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
+        val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok)
         if (r.code == 403) lastStatus = "Firebase עדיין סגור לטלפון הזה"
         if (r.code == 409 || (r.code == 400 && r.body.contains("FAILED_PRECONDITION"))) return 409
         return r.code
@@ -320,7 +385,7 @@ object Fs {
             .put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", fields))
             .put("updateMask", JSONObject().put("fieldPaths", mask))
             .put("currentDocument", JSONObject().put("exists", true))
-        val ok = http("POST", "$BASE:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
+        val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
         if (ok) dropIndex()
         ok
     } catch (e: Exception) { false }
@@ -338,7 +403,7 @@ object Fs {
     fun putRaw(c: Context, id: String, fields: JSONObject): Boolean = try {
         val tok = token(c) ?: throw RuntimeException()
         val w = JSONObject().put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", fields))
-        val ok = http("POST", "$BASE:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
+        val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
         if (ok) dropIndex()
         ok
     } catch (e: Exception) { false }
@@ -366,7 +431,7 @@ object Fs {
             for (n in chunk) writes.put(JSONObject()
                 .put("update", JSONObject().put("name", n).put("fields", JSONObject().put("ticket", str(toId))))
                 .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("ticket"))))
-            if (http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok).code !in 200..299) throw RuntimeException()
+            if (http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code !in 200..299) throw RuntimeException()
         }
         true
     } catch (e: Exception) { false }
@@ -501,7 +566,7 @@ object Fs {
                         .put("name", "$DB/departments/${d.id}").put("fields", deptFields(d))))
                     out.add(d)
                 }
-                if (writes.length() == 0 || http("POST", "$BASE:commit",
+                if (writes.length() == 0 || http("POST", "$ROOTURL:commit",
                         JSONObject().put("writes", writes).toString(), tok).code in 200..299)
                     prefs(c).edit().putBoolean("seededV2", true).apply()
             }
@@ -521,7 +586,7 @@ object Fs {
                         writes.put(JSONObject().put("update", JSONObject().put("name", "$DB/departments/${d.id}").put("fields", deptFields(d))))
                     }
                 }
-                if (writes.length() == 0 || http("POST", "$BASE:commit",
+                if (writes.length() == 0 || http("POST", "$ROOTURL:commit",
                         JSONObject().put("writes", writes).toString(), tok).code in 200..299)
                     prefs(c).edit().putBoolean("seededV3_" + SUB_V3.hashCode(), true).apply()
             }
@@ -533,7 +598,7 @@ object Fs {
                         .put("name", "$DB/departments/${d.id}").put("fields", deptFields(d))))
                     out.add(d)
                 }
-                val w = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
+                val w = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok)
                 if (w.code !in 200..299) return null
                 prefs(c).edit().putBoolean("seeded", true).putBoolean("seededV2", true).apply()
             }
@@ -584,11 +649,11 @@ object Fs {
                 for ((id, _) in chunk) names.put("$DB/messages/$id")
                 val getBody = JSONObject().put("documents", names)
                     .put("mask", JSONObject().put("fieldPaths", JSONArray().put("ticket"))).toString()
-                var g = http("POST", "$BASE:batchGet", getBody, tok)
+                var g = http("POST", "$ROOTURL:batchGet", getBody, tok)
                 if (g.code == 401 || g.code == 403) {
                     prefs(c).edit().putLong("exp", 0).apply()
                     tok = token(c) ?: run { lastShareError = lastStatus; return -1 }
-                    g = http("POST", "$BASE:batchGet", getBody, tok)
+                    g = http("POST", "$ROOTURL:batchGet", getBody, tok)
                 }
                 if (g.code !in 200..299) { lastShareError = err(g); return -1 }
                 val found = HashSet<String>()
@@ -607,7 +672,7 @@ object Fs {
                         .put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f)))
                 }
                 if (writes.length() == 0) continue
-                val r = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
+                val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok)
                 if (r.code !in 200..299) { lastShareError = err(r); return -1 }
                 added += writes.length()
             }
@@ -621,7 +686,7 @@ object Fs {
                     .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("name").put("lastText").put("updatedAt")))
                     .put("updateTransforms", JSONArray().put(JSONObject()
                         .put("fieldPath", "count").put("increment", JSONObject().put("integerValue", added.toString()))))
-                val r = http("POST", "$BASE:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok)
+                val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok)
                 if (r.code !in 200..299) { lastShareError = err(r); return -1 }
             }
             added
@@ -706,7 +771,7 @@ object Fs {
                     .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", list.size.toString())))
                     .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
                         JSONObject().put("values", JSONArray().put(str(kind)))))))
-            val r = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok)
+            val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok)
             if (r.code in 200..299) { dropIndex(); list.size } else -1
         } catch (e: Exception) { -1 }
     }
@@ -739,7 +804,7 @@ object Fs {
                         .put(JSONObject().put("fieldPath", "calls").put("increment", JSONObject().put("integerValue", "1")))
                         .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
                             JSONObject().put("values", JSONArray().put(str("call")))))))
-            http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
+            http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
         } catch (e: Exception) { false }
     }
 
@@ -793,7 +858,7 @@ object Fs {
             for (n in chunk) writes.put(JSONObject()
                 .put("update", JSONObject().put("name", n).put("fields", JSONObject().put("ticket", str(into.id))))
                 .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("ticket"))))
-            if (http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok).code !in 200..299) throw RuntimeException()
+            if (http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code !in 200..299) throw RuntimeException()
         }
         val aliases = JSONArray()
         (listOf(from.name) + from.aliases).filter { it.isNotBlank() && it != into.name }.distinct().forEach { aliases.put(str(it)) }
@@ -808,7 +873,7 @@ object Fs {
                     .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements", JSONObject().put("values", srcs)))
                     .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", names.size.toString())))))
             .put(JSONObject().put("delete", "$DB/tickets/${from.id}"))
-        val ok = http("POST", "$BASE:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
+        val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
         dropIndex()
         ok
     } catch (e: Exception) { false }

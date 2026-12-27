@@ -105,6 +105,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         Style.apply(this, false)
         super.onCreate(savedInstanceState)
+        // a new install signs in with Google first (its own locked area); the first phone never sees this
+        if (!Fs.signedIn(this)) { startActivity(Intent(this, SignInActivity::class.java)); finish(); return }
         if (!Profile.wizardDone(this)) { startActivity(Intent(this, WizardActivity::class.java)) }
         window.decorView.layoutDirection = View.LAYOUT_DIRECTION_RTL
         val root = LinearLayout(this).apply {
@@ -295,6 +297,7 @@ class MainActivity : Activity() {
                 try { Enricher.sweepOnce(this, t) } catch (_: Exception) {}
                 try { Enricher.step(this, t) } catch (_: Exception) {}
                 try { SheetSync.maybe(this) } catch (_: Exception) {}
+                try { if (Fs.isUsers(this)) UserSheet.sync(this) } catch (_: Exception) {}
                 try { if (Filter.familySweep(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
                 try { if (Enricher.sweepFriendly(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
                 try { CallRecs.scan(this) } catch (_: Exception) {}
@@ -1116,6 +1119,24 @@ class MainActivity : Activity() {
             addView(text(12f, color = Style.T.muted).apply { this.text = "גרסה " + (try { packageManager.getPackageInfo(packageName, 0).versionName } catch (_: Exception) { "" }) })
         })
 
+        if (Fs.isUsers(this)) {
+            inner.addView(h("החשבון שלי"))
+            inner.addView(small("מחובר כ-" + Fs.email(this) + ". הפניות שלך באזור נעול משלך, ורק אתה רואה אותן."))
+            inner.addView(h("הגיליון שלי"))
+            inner.addView(small(if (UserSheet.id(this).isEmpty()) "עוד אין גיליון. בלחיצה אחת האפליקציה יוצרת גיליון בדרייב שלך וכותבת אליו את הפניות."
+                else UserSheet.lastNote(this).ifBlank { "הגיליון מחובר." }))
+            if (UserSheet.id(this).isEmpty()) inner.addView(btn("יצירת הגיליון בדרייב שלי") { UserSheet.connect(this) { Toast.makeText(this, it, Toast.LENGTH_LONG).show(); buildSettings() } })
+            else {
+                inner.addView(btn("פתיחת הגיליון") { try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(UserSheet.url(this)))) } catch (_: Exception) {} })
+                inner.addView(btn("עדכון הגיליון עכשיו") { Thread { UserSheet.sync(this, true); ui.post { buildSettings() } }.start() })
+                if (UserSheet.lastNote(this).contains("לאשר שוב")) inner.addView(btn("אישור הגישה לגיליון") { UserSheet.connect(this) { Toast.makeText(this, it, Toast.LENGTH_LONG).show(); buildSettings() } })
+            }
+        } else {
+            inner.addView(h("משתמשים חדשים"))
+            inner.addView(small("מי שתוסיף כאן יכול להתקין את האפליקציה ולהיכנס עם הגוגל שלו. הוא מקבל מערכת נפרדת לגמרי משלך, ולא רואה את הפניות שלך."))
+            inner.addView(btn("רשימת המוזמנים") { Admin.open(this) })
+        }
+
         inner.addView(h("עליי"))
         val me = edit("איך לקרוא לך (בפנייה, ליד התשובות שלך)", Profile.me(this))
         val org = edit("איפה אתה עובד, במילים קצרות (בשביל הבינה המלאכותית)", Profile.org(this))
@@ -1338,6 +1359,7 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == UserSheet.REQ) { UserSheet.onResult(this, data) { Toast.makeText(this, it, Toast.LENGTH_LONG).show(); if (tab == "settings") buildSettings() }; return }
         if (resultCode != RESULT_OK) return
         when (requestCode) {
             Boxes.PICK_GMAIL -> Boxes.picked(this, data) { redrawBoxes() }

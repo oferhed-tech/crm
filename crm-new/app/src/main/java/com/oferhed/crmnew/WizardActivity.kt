@@ -167,7 +167,11 @@ class WizardActivity : Activity() {
                 save.add { if (g.text.isNotBlank()) Ai.setGeminiKey(this, g.text.toString()); if (c.text.isNotBlank()) Ai.setClaudeKey(this, c.text.toString())
                     if (x.text.isNotBlank()) Ai.setGptKey(this, x.text.toString()) }
             }
-            6 -> {
+            6 -> if (Fs.isUsers(this)) {
+                title("גיליון גוגל", "בלחיצה אחת האפליקציה יוצרת גיליון בדרייב שלך וכותבת אליו את הפניות. גוגל ישאל פעם אחת אם לאשר, וההרשאה היא רק לקבצים שהאפליקציה עצמה יוצרת.")
+                if (UserSheet.id(this).isNotEmpty()) page.addView(text(14f).apply { text = "✓ הגיליון נוצר ומחובר" })
+                else page.addView(btn("יצירת הגיליון בדרייב שלי") { UserSheet.connect(this) { Toast.makeText(this, it, Toast.LENGTH_LONG).show(); draw() } })
+            } else {
                 title("חלון לגיליון גוגל (רשות)", "הפניות נכתבות גם לגיליון בדרייב שלך, וכל מי שיש לו גישה אליו יכול לקרוא ולבקש שינויים. אפשר לדלג ולהגדיר אחר כך.")
                 val u = edit("כתובת ה-Web app של הגיליון", SheetSync.url(this), InputType.TYPE_TEXT_VARIATION_URI)
                 val k = edit("קוד החיבור", SheetSync.code(this))
@@ -214,6 +218,7 @@ class WizardActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == UserSheet.REQ) { UserSheet.onResult(this, data) { Toast.makeText(this, it, Toast.LENGTH_LONG).show(); draw() }; return }
         if (requestCode == Boxes.PICK_GMAIL && resultCode == RESULT_OK) { Boxes.picked(this, data) { draw() }; return }
         if (requestCode == Boxes.PICK_MANAGER && resultCode == RESULT_OK) {
             if (Boxes.pickedManager(this, data?.data) != null) Toast.makeText(this, "המנהל נבחר", Toast.LENGTH_SHORT).show()
