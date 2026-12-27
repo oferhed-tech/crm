@@ -45,14 +45,15 @@ object CallRecs {
     }
 
     private val PREFIX = Regex("^(call recording|recording|הקלטת שיחה|שיחה מוקלטת|הקלטה)\\s*", RegexOption.IGNORE_CASE)
-    private val STAMP = Regex("[_ -](\\d{6})[_ -](\\d{6})$")
+    private val STAMP = Regex("[_ -](\\d{8}|\\d{6})[_ -](\\d{6})$")
 
     /** "Call recording רונית לוי_241226_100512" -> name/number and time. */
     fun parse(fileName: String, modified: Long): Pair<String, Long> {
         var base = fileName.substringBeforeLast('.')
         var at = modified
         STAMP.find(base)?.let { m ->
-            try { at = SimpleDateFormat("yyMMddHHmmss", Locale.US).parse(m.groupValues[1] + m.groupValues[2])!!.time } catch (_: Exception) {}
+            val fmt = if (m.groupValues[1].length == 8) "yyyyMMddHHmmss" else "yyMMddHHmmss"
+            try { at = SimpleDateFormat(fmt, Locale.US).parse(m.groupValues[1] + m.groupValues[2])!!.time } catch (_: Exception) {}
             base = base.substring(0, m.range.first)
         }
         return PREFIX.replace(base, "").trim().trim('_', '-', ' ') to at
@@ -70,25 +71,37 @@ object CallRecs {
         val since = p(c).getLong("since", System.currentTimeMillis())
         val done = (p(c).getStringSet("done", emptySet()) ?: emptySet()).toMutableSet()
         val root = DocumentsContract.getTreeDocumentId(t)
-        val kids = DocumentsContract.buildChildDocumentsUriUsingTree(t, root)
         val found = ArrayList<Triple<String, String, Long>>()
-        c.contentResolver.query(kids, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { cur ->
-            while (cur.moveToNext()) {
-                val id = cur.getString(0) ?: continue; val name = cur.getString(1) ?: continue
-                val mime = cur.getString(2) ?: ""; val mod = cur.getLong(3)
-                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                if (!(mime.startsWith("audio") || Regex("\\.(m4a|amr|3gp|mp3|aac|wav|ogg)$", RegexOption.IGNORE_CASE).containsMatchIn(name))) continue
-                if (mod < since || id in done) continue
-                if (System.currentTimeMillis() - mod < 20_000) continue // still being written
-                found.add(Triple(id, name, mod))
+        val dirs = ArrayList<String>()
+        fun look(parent: String, sub: Boolean) {
+            val kids = DocumentsContract.buildChildDocumentsUriUsingTree(t, parent)
+            c.contentResolver.query(kids, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { cur ->
+                while (cur.moveToNext()) {
+                    val id = cur.getString(0) ?: continue; val name = cur.getString(1) ?: continue
+                    val mime = cur.getString(2) ?: ""; val mod = cur.getLong(3)
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) { if (!sub) dirs.add(id); continue }
+                    if (!(mime.startsWith("audio") || Regex("\\.(m4a|amr|3gp|mp3|aac|wav|ogg)$", RegexOption.IGNORE_CASE).containsMatchIn(name))) continue
+                    if (mod < since || id in done) continue
+                    if (System.currentTimeMillis() - mod < 20_000) continue // still being written
+                    found.add(Triple(id, name, mod))
+                }
             }
         }
+        look(root, false)
+        // recordings can sit one folder down (for example "Recordings" picked instead of "Recordings/Call")
+        for (d in dirs.take(10)) try { look(d, true) } catch (_: Exception) {}
+        // no connection to the requests right now: try again on the next scan, nothing is marked as done
+        if (found.isNotEmpty() && Fs.index(c).isEmpty()) return
         for ((id, name, mod) in found.sortedBy { it.third }) {
             done.add(id)
             p(c).edit().putStringSet("done", done.toList().takeLast(500).toSet()).apply()
             val (who, at) = parse(name, mod)
             if (who.isBlank() || Filter.isFamily(c, who)) continue
+            val digits = who.filter { it.isDigit() }
+            // a recorded call joins only an open ticket of that person; it never opens a new one
+            val ticket = openTicket(c, who, if (digits.length >= 9) digits else "")
+            if (ticket == null) { lastNote = "שיחה מוקלטת עם $who: אין לו פנייה פתוחה, לא נקלטה"; continue }
             val doc = DocumentsContract.buildDocumentUriUsingTree(t, id)
             val len = try { MediaMetadataRetriever().run { setDataSource(c, doc); val ms = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0; release(); ms } } catch (_: Exception) { 0L }
             val tmp = File(c.cacheDir, "callrec.bin")
@@ -99,11 +112,26 @@ object CallRecs {
             val dur = if (len > 0) String.format(Locale.US, "%d:%02d דק'", len / 60000, (len / 1000) % 60) else ""
             val text = "📞 שיחה מוקלטת" + (if (dur.isNotEmpty()) " · $dur" else "") + "\n" +
                 (if (sum != null) "סיכום: $sum" else "(הסיכום לא נוצר, ההקלטה נשמרה בטלפון)") + "\n[הקלטה] $doc"
-            val digits = who.filter { it.isDigit() }
-            Filter.incoming(c, who, text, "callrec", at, if (digits.length >= 9) digits else "")
+            Fs.add(c, ticket.name, text, "callrec", at, ticket.id)
             lastNote = "שיחה מוקלטת עם $who נקלטה"
         }
-        if (found.isNotEmpty()) try { Filter.process(c) } catch (_: Exception) {}
+    }
+
+    /**
+     * The open ticket of the person on the recording: the same name, the same phone number (the number in the
+     * file name, or the number saved in the contacts under that name), or, when exactly one open ticket fits,
+     * a name that holds the other (for example a title added after the name in WhatsApp).
+     */
+    private fun openTicket(c: Context, who: String, digits: String): Fs.Idx? {
+        val idx = Fs.index(c)
+        idx[WaListener.clean(who)]?.let { if (it.status != "closed") return it }
+        Filter.openByPhone(c, who, digits)?.let { return it }
+        fun norm(s: String) = WaListener.clean(s).filter { it.isLetterOrDigit() }.lowercase()
+        val w = norm(who)
+        if (w.length < 4) return null
+        val open = idx.values.filter { it.status != "closed" }.distinctBy { it.id }
+        val near = open.filter { val n = norm(it.name); n.length >= 4 && (n.contains(w) || w.contains(n)) }
+        return near.singleOrNull()
     }
 
     /** Splits a message text into what to show and the recording's address, if any. */
