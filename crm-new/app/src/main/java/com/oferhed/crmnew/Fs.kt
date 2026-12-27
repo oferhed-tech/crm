@@ -280,7 +280,12 @@ object Fs {
                     .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", "1")))
                     .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
                         JSONObject().put("values", JSONArray().put(str(kindOf(pkg))))))))
-        val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok)
+        val log = if (note.isEmpty()) emptyList() else listOf(logWrite(ticketId, sha("auto|${m.getString("id")}"), "status", "סטטוס: ${ONE[old]} ← ${ONE[status]} ($note)", at))
+        val r = commitWith(writes, log, tok)
+        if (r.code in 200..299) {
+            if (note.isNotEmpty() || pkg == "callrec") Journal.mark(c, ticketId)
+            if (kindOf(pkg) == "wa") Journal.extend(c, ticketId)
+        }
         if (r.code == 403) lastStatus = "Firebase עדיין סגור לטלפון הזה"
         if (r.code == 409 || (r.code == 400 && r.body.contains("FAILED_PRECONDITION"))) return 409
         return r.code
@@ -298,7 +303,9 @@ object Fs {
         /** Hidden from the main list. Never deleted: the Sheet keeps every ticket. */
         val archived: Boolean = false, val closeReason: String = "",
         /** Moved to the archive by the app itself (friendly chat, family), not yet looked at by the user. */
-        val autoArch: Boolean = false
+        val autoArch: Boolean = false,
+        /** "מצב עכשיו": where the ticket stands, written by the AI from the journal, or by the user (then the AI leaves it alone). */
+        val now: String = "", val nowAt: Long = 0, val nowManual: Boolean = false
     ) {
         /** Hours since anything moved on this ticket. */
         fun hours(): Long = try {
@@ -317,9 +324,9 @@ object Fs {
             val a = f.optJSONObject(k)?.optJSONObject("arrayValue")?.optJSONArray("values") ?: return emptyList()
             return (0 until a.length()).mapNotNull { a.getJSONObject(it).optString("stringValue").takeIf { v -> v.isNotEmpty() } }
         }
-        return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText").substringBefore("\n[הקלטה]"), s("source"), n("count"),
+        return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText").substringBefore("\n[תמלול]").substringBefore("\n[הקלטה]"), s("source"), n("count"),
             f.optJSONObject("updatedAt")?.optString("timestampValue") ?: "", normStatus(s("status")), s("div"), s("dep"),
-            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"), b("autoArch"))
+            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"), b("autoArch"), s("now"), n("nowAt"), b("nowManual"))
     }
 
     /** Tickets, the latest first. Null when Firebase can't be read. */
@@ -367,9 +374,16 @@ object Fs {
         if (r != null && r.code in 200..299) parseTicket(JSONObject(r.body)) else null
     } catch (e: Exception) { null }
 
+    /** False only when Firebase says there is no such ticket (merged into another). */
+    fun exists(c: Context, id: String): Boolean = try {
+        val tok = token(c)
+        tok == null || http("GET", "$BASE/tickets/$id?mask.fieldPaths=status", null, tok).code != 404
+    } catch (e: Exception) { true }
+
     /** Changes some fields of a ticket. Values: String, Boolean, Long/Int. Setting "status" also counts as movement. */
-    fun updateTicket(c: Context, id: String, values: Map<String, Any>): Boolean = try {
+    fun updateTicket(c: Context, id: String, values: Map<String, Any>, mark: Boolean = true): Boolean = try {
         val tok = token(c) ?: throw RuntimeException()
+        val lines = changeLines(c, id, values)
         val fields = JSONObject(); val mask = JSONArray()
         for ((k, v) in values) {
             fields.put(k, when (v) {
@@ -385,9 +399,80 @@ object Fs {
             .put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", fields))
             .put("updateMask", JSONObject().put("fieldPaths", mask))
             .put("currentDocument", JSONObject().put("exists", true))
-        val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
-        if (ok) dropIndex()
+        val writes = JSONArray().put(w)
+        val ok = commitWith(writes, lines.map { (kind, line) -> logWrite(id, newId(), kind, line, System.currentTimeMillis()) }, tok).code in 200..299
+        if (ok) { dropIndex(); if (lines.isNotEmpty() && mark) Journal.mark(c, id) }
         ok
+    } catch (e: Exception) { false }
+
+    // ---------- the journal of a ticket ----------
+    // A journal line is a document next to the ticket's messages, with the source "יומן". Lines are only added;
+    // the user can reword a line the AI wrote, and it then stays as he wrote it.
+
+    const val LOG = "יומן"
+
+    private fun logFields(ticket: String, kind: String, text: String, at: Long, ai: Boolean, edited: Boolean, ref: String) = JSONObject()
+        .put("sender", str(LOG)).put("source", str(LOG)).put("ticket", str(ticket)).put("kind", str(kind)).put("text", str(text.take(3000)))
+        .put("ai", JSONObject().put("booleanValue", ai)).put("edited", JSONObject().put("booleanValue", edited)).put("ref", str(ref))
+        .put("receivedAt", JSONObject().put("timestampValue", ts(at)))
+
+    private fun logWrite(ticket: String, id: String, kind: String, text: String, at: Long, ai: Boolean = false, edited: Boolean = false, ref: String = "") =
+        JSONObject().put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", logFields(ticket, kind, text, at, ai, edited, ref)))
+
+    /** A change together with its journal lines. If Firebase refuses the lines (its rules), the change itself still goes in. */
+    private fun commitWith(writes: JSONArray, log: List<JSONObject>, tok: String): Resp {
+        fun go(a: JSONArray) = http("POST", "$ROOTURL:commit", JSONObject().put("writes", a).toString(), tok)
+        if (log.isEmpty()) return go(writes)
+        val both = JSONArray(); for (i in 0 until writes.length()) both.put(writes.get(i)); log.forEach { both.put(it) }
+        val r = go(both)
+        return if (r.code == 403) go(writes) else r
+    }
+
+    /** Adds a line. [onlyNew]: a line with this id that is already there is left as it is (also counts as done). */
+    fun putLog(c: Context, ticket: String, id: String, kind: String, text: String, at: Long, ai: Boolean = false, edited: Boolean = false, ref: String = "", onlyNew: Boolean = false): Boolean = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val w = logWrite(ticket, id, kind, text, at, ai, edited, ref)
+        if (onlyNew) w.put("currentDocument", JSONObject().put("exists", false))
+        val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok)
+        r.code in 200..299 || (onlyNew && (r.code == 409 || r.body.contains("FAILED_PRECONDITION")))
+    } catch (e: Exception) { false }
+
+    private fun place(div: String, dep: String) = if (div.isBlank()) "בלי מחלקה" else div + (if (dep.isBlank()) "" else " · $dep")
+
+    /** What the journal says about this change: old status and new one, old department and new one. */
+    private fun changeLines(c: Context, id: String, v: Map<String, Any>): List<Pair<String, String>> {
+        if (listOf("status", "div", "dep").none { it in v }) return emptyList()
+        val old = ticket(c, id) ?: return emptyList()
+        val out = ArrayList<Pair<String, String>>()
+        val st = v["status"]?.toString()
+        if (st != null && st != old.status) {
+            val why = v["note"]?.toString().orEmpty().takeIf { n -> n.isNotBlank() && listOf("שינית", "סומנה", "הועברה ל").none { n.startsWith(it) } }
+            out.add("status" to "סטטוס: ${ONE[old.status]} ← ${ONE[st] ?: st}" + (if (why != null) " ($why)" else ""))
+        }
+        if ("div" in v || "dep" in v) {
+            val a = place(old.div, old.dep); val b = place((v["div"] ?: old.div).toString(), (v["dep"] ?: old.dep).toString())
+            if (a != b) out.add("dept" to "מחלקה: $a ← $b" + (if ("divManual" in v) "" else " (סיווג של ה-AI)"))
+        }
+        return out
+    }
+
+    /**
+     * Writes "מצב עכשיו" from the AI. Never over the user's own words: the ticket is read again and the write
+     * goes in only if nothing changed on it in between. Returns false when it should be tried again.
+     */
+    fun setNow(c: Context, id: String, text: String): Boolean = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val g = http("GET", "$BASE/tickets/$id", null, tok)
+        if (g.code == 404) true else if (g.code !in 200..299) false else {
+            val d = JSONObject(g.body)
+            if (parseTicket(d).nowManual) true else {
+                val w = JSONObject().put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", JSONObject()
+                        .put("now", str(text.take(400))).put("nowAt", JSONObject().put("integerValue", System.currentTimeMillis().toString()))))
+                    .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("now").put("nowAt")))
+                    .put("currentDocument", JSONObject().put("updateTime", d.getString("updateTime")))
+                http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
+            }
+        }
     } catch (e: Exception) { false }
 
     // ---------- undo ----------
@@ -502,7 +587,9 @@ object Fs {
         val days: Int, val auto: Boolean, val order: Int,
         val contacts: List<Pair<String, String>> = if (contact.isBlank() && phone.isBlank()) emptyList() else listOf(contact to phone),
         /** Empty = a division (אגף). Otherwise the id of the division this department sits under. */
-        val parent: String = ""
+        val parent: String = "",
+        /** What this department handles, in the user's words, for the AI ("עצים, גיזום, השקיה"). */
+        val about: String = ""
     )
 
     /** The departments of the current CRM's "מחלקות" tab (without אישי / לא רלוונטי / אחר). */
@@ -523,7 +610,7 @@ object Fs {
     )
 
     private fun deptFields(d: Dept) = JSONObject()
-        .put("name", str(d.name)).put("parent", str(d.parent))
+        .put("name", str(d.name)).put("parent", str(d.parent)).put("about", str(d.about))
         // the first contact stays in contact/phone too, for anything that reads only one
         .put("contact", str(d.contacts.firstOrNull()?.first ?: "")).put("phone", str(d.contacts.firstOrNull()?.second ?: ""))
         .put("contacts", JSONObject().put("arrayValue", JSONObject().put("values", JSONArray().apply {
@@ -554,7 +641,7 @@ object Fs {
                     (m.optJSONObject("name")?.optString("stringValue") ?: "") to (m.optJSONObject("phone")?.optString("stringValue") ?: "")
                 } else if (s("contact").isBlank() && s("phone").isBlank()) emptyList() else listOf(s("contact") to s("phone"))
                 out.add(Dept(d.getString("name").substringAfterLast('/'), s("name"), s("contact"), s("phone"),
-                    n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order"), contacts, s("parent")))
+                    n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order"), contacts, s("parent"), s("about")))
             }
             if (out.isNotEmpty() && !prefs(c).getBoolean("seededV2", false)) {
                 val writes = JSONArray()
@@ -754,6 +841,7 @@ object Fs {
                 tf.put("lastText", str(last.text.take(2000))).put("updatedAt", JSONObject().put("timestampValue", ts(last.at)))
                 mask.put("lastText").put("updatedAt")
             }
+            var autoLine: Pair<String, Long>? = null
             val reply = list.filter { Profile.isMe(c, it.sender) }.maxByOrNull { it.at }
             if (reply != null) {
                 val old = statusOf(tok, ticketId)
@@ -761,6 +849,7 @@ object Fs {
                     tf.put("status", str("work")).put("note", str("עברה לבד ל\"בטיפול\" כי ענית ב-${hhmm(reply.at)}"))
                     mask.put("status").put("note")
                     if (!touchLast) { tf.put("updatedAt", JSONObject().put("timestampValue", ts(reply.at))); mask.put("updatedAt") }
+                    autoLine = "סטטוס: ${ONE[old]} ← ${ONE["work"]} (ענית לתושב)" to reply.at
                 }
             }
             writes.put(JSONObject()
@@ -771,8 +860,8 @@ object Fs {
                     .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", list.size.toString())))
                     .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
                         JSONObject().put("values", JSONArray().put(str(kind)))))))
-            val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok)
-            if (r.code in 200..299) { dropIndex(); list.size } else -1
+            val r = commitWith(writes, listOfNotNull(autoLine?.let { (line, at) -> logWrite(ticketId, newId(), "status", line, at) }), tok)
+            if (r.code in 200..299) { dropIndex(); if (autoLine != null || kind == "note") Journal.mark(c, ticketId); list.size } else -1
         } catch (e: Exception) { -1 }
     }
 
@@ -804,7 +893,9 @@ object Fs {
                         .put(JSONObject().put("fieldPath", "calls").put("increment", JSONObject().put("integerValue", "1")))
                         .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
                             JSONObject().put("values", JSONArray().put(str("call")))))))
-            http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
+            val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
+            if (ok) Journal.mark(c, t.id)
+            ok
         } catch (e: Exception) { false }
     }
 
@@ -814,10 +905,14 @@ object Fs {
         return idFor(c, name)
     }
 
-    data class Line(val sender: String, val text: String, val at: String, val source: String)
+    data class Line(val sender: String, val text: String, val at: String, val source: String,
+                    val id: String = "", val kind: String = "", val ai: Boolean = false, val edited: Boolean = false, val ref: String = "")
 
-    /** All messages of a ticket, oldest first. Null when Firebase can't be read. */
-    fun ticketMessages(c: Context, ticketId: String): List<Line>? {
+    /** All messages of a ticket (without the journal's own lines), oldest first. Null when Firebase can't be read. */
+    fun ticketMessages(c: Context, ticketId: String): List<Line>? = ticketAll(c, ticketId)?.filter { it.source != LOG }
+
+    /** The messages and the journal lines of a ticket, oldest first. */
+    fun ticketAll(c: Context, ticketId: String): List<Line>? {
         return try {
             val tok = token(c) ?: return null
             val q = JSONObject().put("structuredQuery", JSONObject()
@@ -831,9 +926,12 @@ object Fs {
             val out = ArrayList<Line>()
             val arr = JSONArray(r.body)
             for (i in 0 until arr.length()) {
-                val f = arr.getJSONObject(i).optJSONObject("document")?.optJSONObject("fields") ?: continue
+                val d = arr.getJSONObject(i).optJSONObject("document") ?: continue
+                val f = d.optJSONObject("fields") ?: continue
                 fun s(k: String) = f.optJSONObject(k)?.optString("stringValue") ?: ""
-                out.add(Line(s("sender"), s("text"), f.optJSONObject("receivedAt")?.optString("timestampValue") ?: "", s("source")))
+                fun b(k: String) = f.optJSONObject(k)?.optBoolean("booleanValue") ?: false
+                out.add(Line(s("sender"), s("text"), f.optJSONObject("receivedAt")?.optString("timestampValue") ?: "", s("source"),
+                    d.optString("name").substringAfterLast('/'), s("kind"), b("ai"), b("edited"), s("ref")))
             }
             out.sortedBy { it.at }
         } catch (e: Exception) { null }
@@ -873,8 +971,9 @@ object Fs {
                     .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements", JSONObject().put("values", srcs)))
                     .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", names.size.toString())))))
             .put(JSONObject().put("delete", "$DB/tickets/${from.id}"))
-        val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
+        val ok = commitWith(writes, listOf(logWrite(into.id, newId(), "merge", "אוחדה עם הפנייה של ${from.name}", System.currentTimeMillis())), tok).code in 200..299
         dropIndex()
+        if (ok) Journal.mark(c, into.id)
         ok
     } catch (e: Exception) { false }
 
@@ -891,17 +990,23 @@ object Fs {
 
     fun tasks(c: Context): List<Task>? = try {
         val tok = token(c) ?: throw RuntimeException()
-        val r = http("GET", "$BASE/tasks?pageSize=300", null, tok)
-        if (r.code !in 200..299) null else {
-            val docs = JSONObject(r.body).optJSONArray("documents") ?: JSONArray()
-            (0 until docs.length()).map { docs.getJSONObject(it) }.map { d ->
-                val f = d.getJSONObject("fields")
-                fun s(k: String) = f.optJSONObject(k)?.optString("stringValue") ?: ""
-                Task(d.getString("name").substringAfterLast('/'), s("text"), s("prio").ifEmpty { "normal" }, s("due"), s("src"),
+        val out = ArrayList<Task>()
+        var pageToken = ""
+        do {
+            val r = http("GET", "$BASE/tasks?pageSize=300" + (if (pageToken.isNotEmpty()) "&pageToken=$pageToken" else ""), null, tok)
+            if (r.code !in 200..299) throw RuntimeException()
+            val j = JSONObject(r.body)
+            val docs = j.optJSONArray("documents") ?: JSONArray()
+            for (k in 0 until docs.length()) {
+                val d = docs.getJSONObject(k); val f = d.getJSONObject("fields")
+                fun s(x: String) = f.optJSONObject(x)?.optString("stringValue") ?: ""
+                out.add(Task(d.getString("name").substringAfterLast('/'), s("text"), s("prio").ifEmpty { "normal" }, s("due"), s("src"),
                     f.optJSONObject("done")?.optBoolean("booleanValue") ?: false,
-                    f.optJSONObject("created")?.optString("timestampValue") ?: "", s("from"))
-            }.sortedByDescending { it.created }
-        }
+                    f.optJSONObject("created")?.optString("timestampValue") ?: "", s("from")))
+            }
+            pageToken = j.optString("nextPageToken")
+        } while (pageToken.isNotEmpty())
+        out.sortedByDescending { it.created }
     } catch (e: Exception) { null }
 
     fun saveTask(c: Context, t: Task): Boolean = try {

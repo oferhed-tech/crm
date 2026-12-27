@@ -94,25 +94,31 @@ object CallRecs {
         // no connection to the requests right now: try again on the next scan, nothing is marked as done
         if (found.isNotEmpty() && Fs.index(c).isEmpty()) return
         for ((id, name, mod) in found.sortedBy { it.third }) {
-            done.add(id)
-            p(c).edit().putStringSet("done", done.toList().takeLast(500).toSet()).apply()
+            // marked as done only when it is; a recording that fails three times is not tried again
+            fun finished() { done.add(id); p(c).edit().putStringSet("done", done.toList().takeLast(500).toSet()).remove("try_$id").apply() }
+            val tries = p(c).getInt("try_$id", 0)
+            if (tries >= 3) { finished(); continue }
+            p(c).edit().putInt("try_$id", tries + 1).commit()
             val (who, at) = parse(name, mod)
-            if (who.isBlank() || Filter.isFamily(c, who)) continue
+            if (who.isBlank() || Filter.isFamily(c, who)) { finished(); continue }
             val digits = who.filter { it.isDigit() }
             // a recorded call joins only an open ticket of that person; it never opens a new one
             val ticket = openTicket(c, who, if (digits.length >= 9) digits else "")
-            if (ticket == null) { lastNote = "שיחה מוקלטת עם $who: אין לו פנייה פתוחה, לא נקלטה"; continue }
+            if (ticket == null) { lastNote = "שיחה מוקלטת עם $who: אין לו פנייה פתוחה, לא נקלטה"; finished(); continue }
             val doc = DocumentsContract.buildDocumentUriUsingTree(t, id)
             val len = try { MediaMetadataRetriever().run { setDataSource(c, doc); val ms = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0; release(); ms } } catch (_: Exception) { 0L }
             val tmp = File(c.cacheDir, "callrec.bin")
             try { c.contentResolver.openInputStream(doc)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } } } catch (_: Exception) { continue }
             val mime = when (name.substringAfterLast('.').lowercase()) { "amr" -> "audio/amr"; "3gp" -> "audio/3gpp"; "mp3" -> "audio/mpeg"; "wav" -> "audio/wav"; "ogg" -> "audio/ogg"; "aac" -> "audio/aac"; else -> "audio/mp4" }
-            val sum = Ai.callSummary(c, tmp, mime)
+            var sum = Ai.callSummary(c, tmp, mime)
+            // Gemini busy: again each minute, up to 3 times in all
+            for (round in 1..2) if (sum == null && Ai.callBusy) { Thread.sleep(60_000); sum = Ai.callSummary(c, tmp, mime) }
             tmp.delete()
             val dur = if (len > 0) String.format(Locale.US, "%d:%02d דק'", len / 60000, (len / 1000) % 60) else ""
             val text = "📞 שיחה מוקלטת" + (if (dur.isNotEmpty()) " · $dur" else "") + "\n" +
-                (if (sum != null) "סיכום: $sum" else "(הסיכום לא נוצר, ההקלטה נשמרה בטלפון)") + "\n[הקלטה] $doc"
+                (if (sum != null) (if (sum.line.isNotEmpty()) "בקצרה: ${sum.line}\n" else "") + "סיכום: ${sum.summary}" + (if (sum.transcript.isNotEmpty()) "\n$SCRIPT\n${sum.transcript}" else "") else "(הסיכום לא נוצר, ההקלטה נשמרה בטלפון)") + "\n[הקלטה] $doc"
             Fs.add(c, ticket.name, text, "callrec", at, ticket.id)
+            finished()
             lastNote = "שיחה מוקלטת עם $who נקלטה"
         }
     }
@@ -132,6 +138,23 @@ object CallRecs {
         val open = idx.values.filter { it.status != "closed" }.distinctBy { it.id }
         val near = open.filter { val n = norm(it.name); n.length >= 4 && (n.contains(w) || w.contains(n)) }
         return near.singleOrNull()
+    }
+
+    const val SCRIPT = "[תמלול]"
+
+    /** A recorded call's message without its transcript and the recording's address. */
+    fun brief(text: String) = text.substringBefore("\n$SCRIPT").substringBefore("\n[הקלטה]")
+
+    /** What was said on the call, or "" when it was not written out. */
+    fun transcript(text: String) = if ("\n$SCRIPT\n" in text) text.substringAfter("\n$SCRIPT\n").substringBefore("\n[הקלטה]").trim() else ""
+
+    /** The journal's one line of a recorded call. Older recordings have only a summary: its first sentence is taken. */
+    fun line(text: String): String {
+        val b = brief(text)
+        val len = Regex("(\\d+:\\d{2} דק')").find(b.lineSequence().first())?.value
+        val short = Regex("(?m)^בקצרה: (.+)$").find(b)?.groupValues?.get(1)
+            ?: b.substringAfter("סיכום: ", "").trim().replace('\n', ' ').let { x -> Regex("^.{15,}?[.!?](?=\\s|$)").find(x)?.value ?: x.take(160) }
+        return "שיחה מוקלטת" + (if (len != null) ", $len" else "") + (if (short.isNotBlank()) ". $short" else " (בלי סיכום)")
     }
 
     /** Splits a message text into what to show and the recording's address, if any. */

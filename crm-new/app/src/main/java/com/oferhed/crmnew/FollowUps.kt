@@ -22,7 +22,7 @@ import java.util.Locale
 
 /**
  * Follow-ups: "לדבר עם משה כהן" on a ticket, with an optional date and time. They live in the
- * app only (never in the Sheet), are listed together in the "מטלות" tab, and a notification comes
+ * app (never in the Sheet; the date also goes to Google Tasks), are listed in the "משימות" tab, and a notification comes
  * at the set time.
  */
 object FollowUps {
@@ -83,15 +83,15 @@ object FollowUps {
                 val f = Fs.FollowUp(old?.id ?: Fs.newId(), ticketId, name, text, at, false, old?.created ?: "", old?.meeting ?: meeting)
                 Thread {
                     val ok = Fs.saveFollowUp(a, f)
-                    if (ok) schedule(a, f)
+                    if (ok) { schedule(a, f); SheetSync.bg(a, true) }
                     ui.post {
-                        Toast.makeText(a, if (!ok) "לא נשמר, אין חיבור" else if (at > 0) "נשמר. תקבל התראה ב-${whenText(at)}" else "נשמר בלשונית מטלות", Toast.LENGTH_LONG).show()
+                        Toast.makeText(a, if (!ok) "לא נשמר, אין חיבור" else if (at > 0) "נשמר. תקבל התראה ב-${whenText(at)}" else "נשמר בלשונית משימות", Toast.LENGTH_LONG).show()
                         done()
                     }
                 }.start()
             }.setNegativeButton("ביטול", null)
         if (old != null) b.setNeutralButton("מחיקה") { _, _ ->
-            Thread { val ok = Fs.deleteFollowUp(a, old.id); if (ok) cancel(a, old); ui.post { done() } }.start()
+            Thread { val ok = Fs.deleteFollowUp(a, old.id); if (ok) { cancel(a, old); SheetSync.gone(a, old.id) }; ui.post { done() } }.start()
         }
         b.show()
         Style.paint(box, a.resources.displayMetrics.density)

@@ -76,17 +76,24 @@ class ScreenReader : AccessibilityService() {
         val app = applicationContext
         Thread {
             if (Filter.isFamily(app, name)) { lastNote = "$name: משפחה וחברים, לא נשמר"; return@Thread }
-            // only someone who already has a ticket
-            val idx = Fs.index(app)[name]
-                ?: run { lastNote = "$name: אין לו פנייה, לא נשמר"; return@Thread }
+            // only someone with an open ticket: by the name of the chat, or by the phone number
+            val idx = Fs.openTicketOf(app, name) ?: Filter.openByPhone(app, name)
+                ?: run { lastNote = "$name: אין לו פנייה פתוחה, לא נשמר"; again(name, fresh); return@Thread }
             val person = idx.name
-            val have = Fs.ticketTexts(app, idx.id) ?: run { lastNote = "לא הצלחתי לקרוא את הפנייה של $person"; return@Thread }
+            val have = Fs.ticketTexts(app, idx.id) ?: run { lastNote = "לא הצלחתי לקרוא את הפנייה של $person"; again(name, fresh); return@Thread }
             val add = fresh.filter { Fs.flat(it.text) !in have }
                 .map { Fs.Shared(if (it.out) Profile.myLabel(app) else name, it.text, it.at) }
             if (add.isEmpty()) { lastNote = "$person: ${fresh.size} הודעות על המסך, כולן כבר בפנייה"; return@Thread }
             val n = Fs.saveTo(app, idx.id, add, "וואטסאפ מהמסך", "wa")
+            // what the user wrote becomes one journal line after a few quiet minutes
+            if (n > 0) Journal.sent(app, idx.id, add.filter { Profile.isMe(app, it.sender) }) else again(name, fresh)
             lastNote = if (n > 0) "נקראו $n הודעות חדשות מהצ'אט של $person" else "קריאת הצ'אט של $person לא נשמרה"
         }.start()
+    }
+
+    /** Not saved now (no open ticket yet, or no connection): the same messages are looked at again in half a minute. */
+    private fun again(name: String, msgs: List<ChatRows.Msg>) {
+        ui.postDelayed({ msgs.forEach { told.remove("$name|${it.at}|${it.key}") }; if (!waiting) try { look() } catch (_: Exception) {} }, 30_000)
     }
 
     /** The scrolling list with the most rows: the chat's messages when the usual id is missing. */

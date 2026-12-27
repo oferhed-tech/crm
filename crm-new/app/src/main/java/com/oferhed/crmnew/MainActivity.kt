@@ -78,9 +78,10 @@ class MainActivity : Activity() {
     private lateinit var footer: TextView
     // tasks
     private lateinit var tasksBox: LinearLayout
-    private lateinit var followBox: LinearLayout
-    private lateinit var followList: LinearLayout
-    private var showDoneFollow = false
+    private lateinit var taskChips: LinearLayout
+    private var taskFilter = ""
+    private var showDoneTasks = false
+    private var taskItems: List<Todo>? = null
     private lateinit var autoBtn: TextView
     private lateinit var meetBox: LinearLayout
     private lateinit var meetList: LinearLayout
@@ -90,7 +91,7 @@ class MainActivity : Activity() {
     private lateinit var deptList: LinearLayout
     // settings
     private lateinit var setBox: LinearLayout
-    private var pickTarget: Pair<EditText, EditText>? = null
+    private var pickMany: ((List<Pair<String, List<String>>>) -> Unit)? = null
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -155,7 +156,7 @@ class MainActivity : Activity() {
             background = GradientDrawable().apply { setColor(Style.T.surface); setStroke(dp(1), Style.T.border) }
         }
         // the tabs: every icon and every label the same size (Settings is in the ⋮ menu)
-        for ((k, icon, l) in listOf(Triple("inbox", "👥", "פניות"), Triple("follow", "📌", "מטלות"), Triple("meetings", "📅", "פגישות"),
+        for ((k, icon, l) in listOf(Triple("inbox", "👥", "פניות"), Triple("meetings", "📅", "פגישות"),
                 Triple("tasks", "📋", "משימות"))) {
             val sp = android.text.SpannableString("$icon\n$l")
             sp.setSpan(android.text.style.AbsoluteSizeSpan(22, true), 0, icon.length, android.text.Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -167,7 +168,7 @@ class MainActivity : Activity() {
             tabs.addView(v, LinearLayout.LayoutParams(0, dp(54), 1f).apply { marginEnd = dp(4) })
         }
         root.addView(tabs)
-        buildInbox(); buildTasks(); buildFollow(); buildMeetings(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        buildInbox(); buildTasks(); buildMeetings(); buildDepts(); setBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         setContentView(root)
         window.statusBarColor = if (Style.darkHead()) 0xFF13233A.toInt() else Style.T.soft
         val pr = getSharedPreferences("crmnew", MODE_PRIVATE)
@@ -193,7 +194,6 @@ class MainActivity : Activity() {
         when (k) {
             "inbox" -> { body.addView(inbox, LinearLayout.LayoutParams(-1, -1)); refresh() }
             "tasks" -> { body.addView(tasksBox, LinearLayout.LayoutParams(-1, -1)); loadTasks() }
-            "follow" -> { body.addView(followBox, LinearLayout.LayoutParams(-1, -1)); loadFollow() }
             "meetings" -> { body.addView(meetBox, LinearLayout.LayoutParams(-1, -1)); loadMeetings() }
             "depts" -> { body.addView(deptBox, LinearLayout.LayoutParams(-1, -1)); loadDepts() }
             "settings" -> { body.addView(setBox, LinearLayout.LayoutParams(-1, -1)); buildSettings() }
@@ -203,7 +203,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume(); running = true; tick()
         Undo.showPending(this) { refresh() }
-        if (tab == "follow") loadFollow() else Thread { Fs.followUps(this)?.let { FollowUps.rescheduleAll(this, it) } }.start()
+        if (tab == "tasks") loadTasks() else Thread { Fs.followUps(this)?.let { FollowUps.rescheduleAll(this, it) } }.start()
     }
 
     /** Back on an inner tab goes to the requests tab; on the requests tab it leaves the app as usual. */
@@ -464,7 +464,7 @@ class MainActivity : Activity() {
             val snap = Undo.take(this, t.id)
             val ok = Fs.updateTicket(this, t.id, mapOf("status" to "closed", "note" to "סומנה כטופל"))
             ui.post {
-                if (ok) { Undo.offer(this, "סומנה כטופל", snap) { refresh() }; Dialogs.howClosed(this, t) { refresh() } }
+                if (ok) Dialogs.howClosed(this, t) { Undo.offer(this, "סומנה כטופל", snap) { refresh() }; refresh() }
                 else { Toast.makeText(this, "לא נשמר", Toast.LENGTH_LONG).show(); refresh() }
             }
         }.start()
@@ -474,8 +474,9 @@ class MainActivity : Activity() {
         val name = EditText(this).apply { hint = "שם (כמו בוואטסאפ)"; textDirection = View.TEXT_DIRECTION_RTL }
         val what = EditText(this).apply { hint = "מה הבקשה"; textDirection = View.TEXT_DIRECTION_RTL; minLines = 2 }
         val phone = EditText(this).apply { hint = "טלפון (לא חובה)"; inputType = InputType.TYPE_CLASS_PHONE }
-        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(name); addView(what); addView(phone) }
-        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("פנייה חדשה").setView(f)
+        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(name); addView(what); addView(phone)
+            addView(Dialogs.contactButton(this@MainActivity) { n, p -> if (name.text.isBlank()) name.setText(n); phone.setText(p) }) }
+        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("פנייה חדשה").setView(ScrollView(this).apply { addView(f) })
             .setPositiveButton("פתיחה") { _, _ ->
                 val n = name.text.toString().trim(); if (n.isEmpty()) return@setPositiveButton
                 Thread {
@@ -691,160 +692,165 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    // ---------- follow-ups: every "מטלת המשך" from every ticket, by date ----------
+    // ---------- tasks: the manager's, the user's own and the follow-ups of the tickets, in one list by date ----------
 
-    private fun buildFollow() {
-        followBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        followBox.addView(text(12f, color = Style.T.muted).apply {
-            this.text = "מטלות ההמשך מכל הפניות. לחיצה פותחת את הפנייה, ✓ מסמן שבוצע, לחיצה ארוכה לעריכה. מוסיפים מטלה מתוך פנייה."
-            setPadding(0, 0, 0, dp(6))
-        })
-        followList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        followBox.addView(ScrollView(this).apply { addView(followList) }, LinearLayout.LayoutParams(-1, 0, 1f))
-    }
-
-    private fun loadFollow() {
-        Thread {
-            val f = Fs.followUps(this)
-            if (f != null) FollowUps.rescheduleAll(this, f)
-            ui.post { showFollow(f) }
-        }.start()
-    }
-
-    private fun showFollow(f: List<Fs.FollowUp>?) {
-        followList.removeAllViews()
-        if (f == null) { followList.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור כרגע." }); return }
-        val now = System.currentTimeMillis()
-        val endToday = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 23); set(java.util.Calendar.MINUTE, 59); set(java.util.Calendar.SECOND, 59) }.timeInMillis
-        val open = f.filter { !it.done }
-        val groups = listOf(
-            "באיחור" to open.filter { it.at in 1 until now }.sortedBy { it.at },
-            "היום" to open.filter { it.at in now..endToday }.sortedBy { it.at },
-            "בהמשך" to open.filter { it.at > endToday }.sortedBy { it.at },
-            "בלי תאריך" to open.filter { it.at <= 0 }.sortedByDescending { it.created })
-        if (open.isEmpty()) followList.addView(text(14f, color = Style.T.muted).apply { this.text = "אין מטלות פתוחות. מוסיפים מתוך פנייה: ＋ מטלת המשך."; setPadding(0, dp(16), 0, dp(16)) })
-        for ((title, items) in groups) {
-            if (items.isEmpty()) continue
-            followList.addView(text(14f, true, if (title == "באיחור") Style.T.danger else Style.T.sub).apply { this.text = "$title · ${items.size}"; setPadding(0, dp(10), 0, dp(4)) })
-            items.forEach { followList.addView(followRow(it, title == "באיחור"), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
-        }
-        val done = f.filter { it.done }.sortedByDescending { it.created }
-        if (done.isNotEmpty()) {
-            followList.addView(text(13f, color = Style.T.accent).apply {
-                this.text = if (showDoneFollow) "הסתרת מטלות שבוצעו" else "מטלות שבוצעו · ${done.size}"; setPadding(0, dp(12), 0, dp(6))
-                setOnClickListener { showDoneFollow = !showDoneFollow; showFollow(f) }
-            })
-            if (showDoneFollow) done.take(50).forEach { followList.addView(followRow(it, false), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
-        }
-    }
-
-    private fun followRow(f: Fs.FollowUp, late: Boolean): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Style.T.surface); setStroke(dp(1), if (late) Style.T.danger else Style.T.border) }
-        }
-        row.addView(TextView(this).apply {
-            text = if (f.done) "✓" else ""; textSize = 16f; gravity = Gravity.CENTER; setTextColor(Style.T.onAccent)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; if (f.done) setColor(Style.T.accent) else { setColor(0); setStroke(dp(2), Style.T.muted) } }
-            setOnClickListener { Thread { FollowUps.setDone(this@MainActivity, f, !f.done); ui.post { loadFollow() } }.start() }
-        }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(10) })
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(text(15f, true, if (f.done) Style.T.muted else Style.T.text).apply { this.text = f.text })
-        col.addView(text(12.5f, color = if (late) Style.T.danger else Style.T.muted).apply {
-            this.text = listOf(f.name, FollowUps.whenText(f.at)).filter { it.isNotBlank() }.joinToString(" · ") })
-        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-        row.setOnClickListener { if (f.ticket.isNotEmpty()) startActivity(Intent(this, TicketActivity::class.java).putExtra("id", f.ticket)) }
-        row.setOnLongClickListener { FollowUps.edit(this, f.ticket, f.name, f) { loadFollow() }; true }
-        return row
+    /** One line of the list. It is only a view: manager tasks and follow-ups stay saved where they always were. */
+    private class Todo(val task: Fs.Task?, val follow: Fs.FollowUp?) {
+        val text = task?.text ?: follow!!.text
+        val done = task?.done ?: follow!!.done
+        val created = task?.created ?: follow!!.created
+        val urgent = task?.prio == "urgent"
+        /** A follow-up has an hour; a task has only a day (midnight). */
+        val at = if (task != null) Tasks.dueDay(task) else follow!!.at
+        val kind = if (task != null) (if (Tasks.ofManager(task)) "boss" else "mine") else if (follow!!.ticket.isNotEmpty()) "ticket" else "mine"
     }
 
     private fun buildTasks() {
         tasksBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        tasksBox.addView(text(12f, color = Style.T.muted).apply {
-            this.text = "הודעות מהמנהל (כפי שהוגדר בהגדרות) נכנסות לכאן ולא לפניות. לחיצה על העדיפות מחליפה אותה."
-            setPadding(0, 0, 0, dp(6))
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        top.addView(text(21f, true).apply { this.text = "משימות" }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(TextView(this).apply {
+            this.text = "+ משימה חדשה"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Style.T.onAccent); setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.T.accent) }
+            setOnClickListener { editTask(null) }
         })
-        tasksBox.addView(Button(this).apply { this.text = "+ משימה חדשה"; setOnClickListener { newTask() } })
-        taskList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        tasksBox.addView(top)
+        taskChips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, dp(4)) }
+        tasksBox.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; layoutDirection = View.LAYOUT_DIRECTION_RTL; addView(taskChips) })
+        taskList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 0, 0, dp(16)) }
         tasksBox.addView(ScrollView(this).apply { addView(taskList) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        Style.paint(tasksBox, resources.displayMetrics.density)
+    }
+
+    private fun readTasks(): List<Todo>? {
+        val t = Fs.tasks(this); val f = Fs.followUps(this)
+        if (f != null) FollowUps.rescheduleAll(this, f)
+        return if (t == null || f == null) null else t.map { Todo(it, null) } + f.map { Todo(null, it) }
     }
 
     private fun loadTasks() {
         Thread {
-            val t = Fs.tasks(this)
-            ui.post { showTasks(t) }
+            val a = readTasks()
+            ui.post { taskItems = a; showTasks() }
+            // what was ticked in Google Tasks comes back with the sync
+            val before = SheetSync.syncedAt(this)
+            try { SheetSync.maybe(this) } catch (_: Exception) {}
+            if (SheetSync.syncedAt(this) != before) { val b = readTasks(); ui.post { if (b != null) taskItems = b; showTasks() } }
         }.start()
     }
 
-    private fun showTasks(t: List<Fs.Task>?) {
-        taskList.removeAllViews()
-        if (t == null) { taskList.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור כרגע." }); return }
-        val open = t.filter { !it.done }.sortedWith(compareByDescending<Fs.Task> { it.prio == "urgent" }.thenByDescending { it.created })
-        val done = t.filter { it.done }
-        if (open.isEmpty()) taskList.addView(text(14f, color = Style.T.muted).apply { this.text = "אין משימות פתוחות"; setPadding(0, dp(16), 0, dp(16)) })
-        open.forEach { taskList.addView(taskRow(it), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
-        if (done.isNotEmpty()) {
-            taskList.addView(text(13f, true, Style.T.muted).apply { this.text = "בוצעו"; setPadding(0, dp(10), 0, dp(6)) })
-            done.take(30).forEach { taskList.addView(taskRow(it), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
+    private fun showTasks() {
+        taskList.removeAllViews(); taskChips.removeAllViews()
+        val items = taskItems
+        if (items == null) { taskList.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור כרגע." }); return }
+        val openAll = items.filter { !it.done }
+        for ((k, l) in listOf("" to "הכול", "boss" to "מהמנהל", "ticket" to "מפניות", "mine" to "שלי")) {
+            val on = k == taskFilter
+            taskChips.addView(TextView(this).apply {
+                this.text = "$l  ${openAll.count { k.isEmpty() || it.kind == k }}"; textSize = 13f; setPadding(dp(12), dp(6), dp(12), dp(6))
+                setTextColor(if (on) Style.T.onAccent else Style.T.text); if (on) typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(if (on) Style.T.accent else Style.T.soft) }
+                setOnClickListener { taskFilter = k; showTasks() }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
         }
+        fun mine(l: List<Todo>) = l.filter { taskFilter.isEmpty() || it.kind == taskFilter }
+        val open = mine(openAll)
+        val cal = java.util.Calendar.getInstance().apply { set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0) }
+        val today = cal.timeInMillis; cal.add(java.util.Calendar.DAY_OF_MONTH, 1); val tomorrow = cal.timeInMillis
+        val now = System.currentTimeMillis()
+        // a task without an hour is late only when its day is over
+        fun group(x: Todo) = when { x.at <= 0 -> 3; x.at < (if (x.follow != null) now else today) -> 0; x.at < tomorrow -> 1; else -> 2 }
+        if (open.isEmpty()) taskList.addView(text(14f, color = Style.T.muted).apply { this.text = "אין משימות פתוחות"; setPadding(0, dp(16), 0, dp(16)) })
+        val byGroup = open.groupBy { group(it) }
+        listOf("באיחור", "היום", "בהמשך", "בלי תאריך").forEachIndexed { i, title ->
+            val g = byGroup[i] ?: return@forEachIndexed
+            taskList.addView(text(14f, true, if (i == 0) Style.T.danger else Style.T.sub).apply { this.text = "$title · ${g.size}"; setPadding(0, dp(10), 0, dp(4)) })
+            // by date; on the same day (and without a date) urgent first, then the newest
+            g.sortedWith(compareBy<Todo> { if (i == 2) it.at else 0L }.thenByDescending { it.urgent }.thenBy { it.at }.thenByDescending { it.created })
+                .forEach { taskList.addView(taskRow(it, i == 0), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
+        }
+        val done = mine(items.filter { it.done }).sortedByDescending { it.created }
+        if (done.isNotEmpty()) {
+            taskList.addView(text(13.5f, true, Style.T.accent).apply {
+                this.text = if (showDoneTasks) "הסתרת משימות שבוצעו" else "משימות שבוצעו · ${done.size}"; setPadding(0, dp(12), 0, dp(6))
+                setOnClickListener { showDoneTasks = !showDoneTasks; showTasks() }
+            })
+            if (showDoneTasks) done.take(50).forEach { taskList.addView(taskRow(it, false), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }) }
+        }
+        val (ok, line) = SheetSync.gtLine(this)
+        if (line.isNotEmpty()) taskList.addView(text(12.5f, color = if (ok) Style.T.muted else Style.T.warn).apply { this.text = line; setPadding(0, dp(8), 0, 0) })
     }
 
-    private fun taskRow(k: Fs.Task): View {
+    private fun taskRow(x: Todo, late: Boolean): View {
         val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP
-            setPadding(dp(12), dp(10), dp(12), dp(10)); alpha = if (k.done) 0.55f else 1f
-            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setStroke(dp(1), Style.T.border); setColor(Style.T.surface) }
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10)); alpha = if (x.done) 0.6f else 1f
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(Style.T.surface); setStroke(dp(1), if (late) Style.T.danger else Style.T.border) }
         }
-        row.addView(CheckBox(this).apply {
-            isChecked = k.done
-            setOnCheckedChangeListener { _, c -> Thread { Fs.saveTask(this@MainActivity, k.copy(done = c)); ui.post { loadTasks() } }.start() }
-        })
+        row.addView(TextView(this).apply {
+            text = if (x.done) "✓" else ""; textSize = 16f; gravity = Gravity.CENTER; setTextColor(Style.T.onAccent)
+            contentDescription = if (x.done) "להחזיר לפתוחות" else "בוצע"
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; if (x.done) setColor(Style.T.accent) else { setColor(0); setStroke(dp(2), Style.T.muted) } }
+            setOnClickListener {
+                isEnabled = false
+                Thread {
+                    val ok = if (x.task != null) Fs.saveTask(this@MainActivity, x.task.copy(done = !x.done)) else FollowUps.setDone(this@MainActivity, x.follow!!, !x.done)
+                    if (ok) SheetSync.bg(this@MainActivity, true)
+                    ui.post { if (!ok) Toast.makeText(this@MainActivity, "לא נשמר, אין חיבור", Toast.LENGTH_SHORT).show(); loadTasks() }
+                }.start()
+            }
+        }, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(10) })
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(text(15f).apply { this.text = k.text })
-        val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, 0) }
-        if (k.prio == "urgent" && !k.done) meta.addView(text(11f, true, Style.T.danger).apply { this.text = "📌 מוצמד  " })
-        meta.addView(TextView(this).apply {
-            text = Tasks.label(k.prio); textSize = 12f
-            setTextColor(if (k.prio == "urgent") 0xFFFFFFFF.toInt() else Style.T.text)
-            setPadding(dp(10), dp(3), dp(10), dp(3))
-            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(if (k.prio == "urgent") Style.T.danger else Style.T.soft) }
-            setOnClickListener { Thread { Fs.saveTask(this@MainActivity, k.copy(prio = Tasks.next(k.prio))); ui.post { loadTasks() } }.start() }
-        })
-        val bits = listOfNotNull(k.due.takeIf { it.isNotBlank() }?.let { "יעד: $it" },
-            when (k.src) { "wa" -> "מוואטסאפ"; "mail" -> "ממייל"; "voice" -> "בפקודה קולית"; else -> "ידני" },
-            Export.local(k.created, "dd/MM"))
-        meta.addView(text(12f, color = Style.T.muted).apply { this.text = "  " + bits.joinToString(" · ") })
-        col.addView(meta)
+        col.addView(text(15f, true, if (x.done) Style.T.muted else Style.T.text).apply { this.text = x.text; if (!x.done) maxLines = 6; ellipsize = android.text.TextUtils.TruncateAt.END })
+        val f = x.follow; val k = x.task
+        val bits = if (f != null) listOf(if (f.ticket.isEmpty()) "✍ " + f.name.ifBlank { "ידני" } else "📌 פנייה: ${f.name}", FollowUps.whenText(f.at))
+            else listOf(when (k!!.src) { "wa" -> "📋 מהמנהל · וואטסאפ"; "mail" -> "📋 מהמנהל · מייל"; "voice" -> "🎤 בפקודה קולית"; else -> "✍ ידני" },
+                if (k.due.isNotBlank()) "יעד: ${k.due}" else "", if (k.prio == "later") Tasks.label(k.prio) else "")
+        col.addView(text(12.5f, color = if (late) Style.T.danger else Style.T.muted).apply { this.text = bits.filter { it.isNotBlank() }.joinToString(" · ") })
         row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-        row.setOnLongClickListener {
-            AlertDialog.Builder(this, Style.dialogTheme()).setMessage("למחוק את המשימה?")
-                .setPositiveButton("מחיקה") { _, _ -> Thread { Fs.deleteTask(this, k.id); ui.post { loadTasks() } }.start() }
-                .setNegativeButton("ביטול", null).show(); true
-        }
+        if (x.urgent && !x.done) row.addView(text(12f, color = 0xFFFFFFFF.toInt()).apply {
+            this.text = "דחוף"; setPadding(dp(10), dp(4), dp(10), dp(4)); background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.T.danger) }
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        // a tap: the ticket of a follow-up, or the task itself; a long one always edits
+        fun edit() { if (f != null) FollowUps.edit(this, f.ticket, f.name, f) { loadTasks() } else editTask(k) }
+        row.setOnClickListener { if (f != null && f.ticket.isNotEmpty()) startActivity(Intent(this, TicketActivity::class.java).putExtra("id", f.ticket)) else edit() }
+        row.setOnLongClickListener { edit(); true }
         return row
     }
 
-    private fun newTask() {
-        val t = EditText(this).apply { hint = "מה צריך לעשות"; textDirection = View.TEXT_DIRECTION_RTL; minLines = 2 }
-        var prio = "normal"
-        val sp = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, Tasks.PRIOS.map { it.second })
-            setSelection(1)
-            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) { prio = Tasks.PRIOS[pos].first }
-                override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
-            }
+    /** A new task ([old] == null), or an existing one: its words, priority and date, and a delete button. */
+    private fun editTask(old: Fs.Task?) {
+        val t = EditText(this).apply { hint = "מה צריך לעשות"; textDirection = View.TEXT_DIRECTION_RTL; minLines = 2; setText(old?.text ?: "") }
+        var prio = old?.prio ?: "normal"
+        val sp = spin(Tasks.PRIOS.map { it.second }, Tasks.PRIOS.indexOfFirst { it.first == prio }.coerceAtLeast(0)) { prio = Tasks.PRIOS[it].first }
+        val due = EditText(this).apply { hint = "תאריך יעד (לא חובה), למשל: מחר או 28/12"; textDirection = View.TEXT_DIRECTION_RTL; setText(old?.due ?: "") }
+        val pick = btn("📅 בחירת תאריך") {
+            val cal = java.util.Calendar.getInstance(); val year = cal.get(java.util.Calendar.YEAR)
+            old?.let { Tasks.dueDay(it) }?.takeIf { it > 0 }?.let { cal.timeInMillis = it }
+            android.app.DatePickerDialog(this, { _, y, m, d -> due.setText("$d/${m + 1}" + (if (y == year) "" else "/$y")) },
+                cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
         }
-        val due = EditText(this).apply { hint = "תאריך יעד (לא חובה), למשל: מחר"; textDirection = View.TEXT_DIRECTION_RTL }
-        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(t); addView(sp); addView(due)
-            addView(text(12f, color = Style.T.muted).apply { this.text = "אפשר גם לשתף הודעה מוואטסאפ להמוקד שלי ולבחור \"שמירה כמשימת מנהל\"." }) }
-        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("משימה חדשה").setView(f)
-            .setPositiveButton("הוספה") { _, _ ->
-                val s = t.text.toString().trim(); if (s.isEmpty()) return@setPositiveButton
-                val k = Fs.Task(Fs.newId(), s, prio, due.text.toString().trim(), "hand", false, Fs.nowTs(), Profile.manager(this).name)
-                Thread { Fs.saveTask(this, k); ui.post { loadTasks() } }.start()
-            }.setNegativeButton("ביטול", null).show()
+        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); layoutDirection = View.LAYOUT_DIRECTION_RTL
+            addView(t); addView(sp); addView(due); addView(pick)
+            if (old == null) addView(text(12f, color = Style.T.muted).apply { this.text = "אפשר גם לשתף הודעה מוואטסאפ להמוקד שלי ולבחור \"שמירה כמשימת מנהל\"." }) }
+        val b = AlertDialog.Builder(this, Style.dialogTheme()).setTitle(if (old == null) "משימה חדשה" else "עריכת משימה").setView(ScrollView(this).apply { addView(f) })
+            .setPositiveButton("שמירה", null).setNegativeButton("ביטול", null)
+        if (old != null) b.setNeutralButton("מחיקה") { _, _ ->
+            AlertDialog.Builder(this, Style.dialogTheme()).setMessage("למחוק את המשימה?")
+                .setPositiveButton("מחיקה") { _, _ -> Thread { if (Fs.deleteTask(this, old.id)) SheetSync.gone(this, old.id); ui.post { loadTasks() } }.start() }
+                .setNegativeButton("ביטול", null).show()
+        }
+        val dlg = b.create()
+        dlg.setOnShowListener { dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val s = t.text.toString().trim(); val w = due.text.toString().trim()
+            if (s.isEmpty()) { t.error = "צריך לכתוב מה לעשות"; return@setOnClickListener }
+            // new words for the date are counted from today, so they are kept as a plain date
+            val day = if (w.isEmpty() || w == old?.due) null else Notify.dayOf(w, System.currentTimeMillis()) ?: run { due.error = "לא הבנתי את התאריך. אפשר לבחור מהלוח."; return@setOnClickListener }
+            val dueText = if (day == null || old == null) w else java.text.SimpleDateFormat("d/M/yyyy", java.util.Locale.US).format(java.util.Date(day))
+            val k = old?.copy(text = s, prio = prio, due = dueText) ?: Fs.Task(Fs.newId(), s, prio, w, "hand", false, Fs.nowTs(), Profile.me(this))
+            dlg.dismiss()
+            Thread { val ok = Fs.saveTask(this, k); if (ok) SheetSync.bg(this, true)
+                ui.post { if (!ok) Toast.makeText(this, "לא נשמר, אין חיבור", Toast.LENGTH_LONG).show(); loadTasks() } }.start()
+        } }
+        dlg.show()
         Style.paint(f, resources.displayMetrics.density)
     }
 
@@ -974,17 +980,8 @@ class MainActivity : Activity() {
             }
             box.addView(cn); box.addView(cp)
             val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            btns.addView(Button(this).apply {
-                text = "מאנשי הקשר"
-                setOnClickListener {
-                    pickTarget = pair
-                    try {
-                        startActivityForResult(Intent(Intent.ACTION_PICK, ContactsContract.CommonDataKinds.Phone.CONTENT_URI), 7)
-                    } catch (e: Exception) {
-                        Toast.makeText(this@MainActivity, "לא נפתחו אנשי הקשר", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+            // another person: the name changes together with the number
+            btns.addView(Dialogs.contactButton(this) { n, p -> cn.setText(n); cp.setText(p) }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
             btns.addView(Button(this).apply {
                 text = "הסרה"
                 setOnClickListener { fields.remove(pair); rows.removeView(box) }
@@ -995,15 +992,25 @@ class MainActivity : Activity() {
         }
         (d?.contacts ?: emptyList()).forEach { (n, p) -> addRow(n, p) }
         if (fields.isEmpty()) addRow("", "")
+        val about = field("למשל: גיזום עצים, השקיה, גינות משחקים", d?.about ?: "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(8), dp(20), 0)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
             addView(label("שם")); addView(name)
+            addView(label("במה היא מטפלת? (עוזר לג'מיני לסווג)")); addView(about)
             addView(label("מיקום")); addView(parentSpin)
             addView(label("אנשי קשר"))
             addView(rows)
             addView(Button(this@MainActivity).apply { text = "+ איש קשר נוסף"; setOnClickListener { addRow("", "") } })
+            addView(Button(this@MainActivity).apply { text = "+ כמה יחד מאנשי הקשר"; setOnClickListener {
+                pickMany = { list -> list.forEach { (n, ps) ->
+                    // an empty row is filled before a new one is added
+                    val free = fields.firstOrNull { it.first.text.isBlank() && it.second.text.isBlank() }
+                    if (free != null) { free.first.setText(n); free.second.setText(ps.firstOrNull() ?: "") } else addRow(n, ps.firstOrNull() ?: "")
+                } }
+                PickContactsActivity.open(this@MainActivity, "dept", "אנשי הקשר של " + name.text.toString().trim().ifBlank { "המחלקה" } + ". אפשר לסמן כמה שרוצים.", emptyList(), fields.map { it.second.text.toString() })
+            } })
             addView(label("כמה ימים לחכות לתשובה לפני תזכורת")); addView(days)
             addView(auto)
         }
@@ -1022,7 +1029,7 @@ class MainActivity : Activity() {
                 val list = fields.map { (a, b) -> a.text.toString().trim() to b.text.toString().trim() }
                     .filter { it.first.isNotEmpty() || it.second.isNotEmpty() }
                 val nd = Fs.Dept(d?.id ?: Fs.newId(), n, list.firstOrNull()?.first ?: "", list.firstOrNull()?.second ?: "",
-                    dd, auto.isChecked, d?.order ?: ((depts.maxOfOrNull { it.order } ?: 0) + 1), list, parentPick)
+                    dd, auto.isChecked, d?.order ?: ((depts.maxOfOrNull { it.order } ?: 0) + 1), list, parentPick, about.text.toString().trim())
                 Thread {
                     val ok = Fs.saveDept(this, nd)
                     ui.post {
@@ -1255,6 +1262,13 @@ class MainActivity : Activity() {
         inner.addView(text(13f).apply { this.text = "מי מתמלל הודעות קוליות (Claude לא מקבל הקלטות)"; setPadding(0, dp(8), 0, 0) })
         inner.addView(spin(listOf("Gemini", "GPT"), if (Ai.transcriber(this) == "gpt") 1 else 0) { Ai.setTranscriber(this, if (it == 1) "gpt" else "gemini") })
 
+        inner.addView(h("הנחיות לג'מיני"))
+        inner.addView(small("כללים במילים שלך, שילוו כל בקשה לג'מיני. למשל: \"עצים על כבלי חשמל שייכים לחשמל ולא לגינון\". לא לכתוב כאן שמות וטלפונים של תושבים."))
+        val rules = edit("מה חשוב שג'מיני יידע", Ai.rules(this), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply { minLines = 3; gravity = Gravity.TOP or Gravity.START }
+        inner.addView(rules)
+        inner.addView(btn("שמירת ההנחיות") { Ai.setRules(this, rules.text.toString()); saved() })
+        inner.addView(small(Ai.learned(this).let { if (it == 0) "כשתתקן מחלקה, או תסמן ✓ / ✗ ברשימת \"לא ברור\", ג'מיני ילמד מזה." else "ג'מיני לומד עכשיו מ-$it תיקונים שלך (בלי שמות וטלפונים)." }))
+
         inner.addView(h("תמלול הודעות קוליות"))
         inner.addView(small(if (VoiceNotes.isOn(this)) "פעיל. תיקייה: ${VoiceNotes.folderNames(this)}. הודעה קולית מתושב נכתבת במילים ועוברת את הסינון."
             else "בוחרים פעם אחת את תיקיית ההודעות הקוליות של וואטסאפ. האפליקציה קוראת רק אותה, לא את שאר הטלפון."))
@@ -1282,8 +1296,7 @@ class MainActivity : Activity() {
         drawFamily()
         val famRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         famRow.addView(btn("+ מאנשי הקשר") {
-            try { startActivityForResult(Intent(Intent.ACTION_PICK, ContactsContract.Contacts.CONTENT_URI), 8) }
-            catch (e: Exception) { Toast.makeText(this, "אנשי הקשר לא נפתחו", Toast.LENGTH_SHORT).show() }
+            PickContactsActivity.open(this, "family", "משפחה וחברים. אפשר לסמן כמה שרוצים.", Filter.family(this), Filter.familyPhones(this))
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
         famRow.addView(btn("+ בהקלדה") {
             val e = edit("השם בדיוק כמו בוואטסאפ", "")
@@ -1364,26 +1377,16 @@ class MainActivity : Activity() {
         when (requestCode) {
             Boxes.PICK_GMAIL -> Boxes.picked(this, data) { redrawBoxes() }
             Boxes.PICK_MANAGER -> { if (Boxes.pickedManager(this, data?.data) != null) { Toast.makeText(this, "המנהל נבחר ונשמר", Toast.LENGTH_SHORT).show(); if (tab == "settings") buildSettings() } }
-            7 -> pickedDeptContact(data?.data ?: return)
-            8 -> {
-                val uri = data?.data ?: return
-                try {
-                    contentResolver.query(uri, arrayOf(ContactsContract.Contacts.DISPLAY_NAME, ContactsContract.Contacts._ID), null, null, null)?.use { c ->
-                        if (c.moveToFirst()) {
-                            Filter.setFamily(this, Filter.family(this) + (c.getString(0) ?: ""))
-                            val cid = c.getString(1)
-                            if (cid != null && checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) try {
-                                val ph = ArrayList<String>()
-                                contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
-                                    ContactsContract.CommonDataKinds.Phone.CONTACT_ID + "=?", arrayOf(cid), null)?.use { p -> while (p.moveToNext()) p.getString(0)?.let { ph.add(it) } }
-                                Filter.addFamilyPhones(this, ph)
-                            } catch (_: Exception) {}
-                            drawFamily()
-                            Toast.makeText(this, "נוסף. אפשר להוסיף עוד.", Toast.LENGTH_SHORT).show()
-                            refresh()
-                        }
-                    }
-                } catch (_: Exception) {}
+            Dialogs.PICK_PHONE -> Dialogs.pickedPhone(this, data?.data)
+            PickContactsActivity.REQ_DEPT -> { pickMany?.invoke(PickContactsActivity.picked(data)); pickMany = null }
+            PickContactsActivity.REQ_FAMILY -> {
+                val people = PickContactsActivity.picked(data)
+                if (people.isEmpty()) return
+                Filter.setFamily(this, Filter.family(this) + people.map { it.first })
+                Filter.addFamilyPhones(this, people.flatMap { it.second })
+                if (tab == "settings") drawFamily()
+                Toast.makeText(this, if (people.size == 1) "נוסף אחד לרשימה" else "נוספו ${people.size} לרשימה", Toast.LENGTH_SHORT).show()
+                refresh()
             }
             11 -> data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.let { heard(it) }
             13 -> {
@@ -1398,20 +1401,5 @@ class MainActivity : Activity() {
                 if (tab == "settings") buildSettings()
             }
         }
-    }
-
-    private fun pickedDeptContact(uri: Uri) {
-        val target = pickTarget ?: return
-        try {
-            contentResolver.query(uri, arrayOf(
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-                ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use { c ->
-                if (c.moveToFirst()) {
-                    val (contact, phone) = target
-                    if (contact.text.isBlank()) contact.setText(c.getString(0) ?: "")
-                    phone.setText(c.getString(1) ?: "")
-                }
-            }
-        } catch (_: Exception) {}
     }
 }

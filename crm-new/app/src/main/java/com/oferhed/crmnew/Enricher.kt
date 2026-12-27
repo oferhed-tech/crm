@@ -13,8 +13,8 @@ object Enricher {
     private val failed = HashMap<String, Long>()
 
     fun texts(c: Context, msgs: List<Fs.Line>): List<String> = msgs
-        .filter { it.source != "הערה" && it.source != "שיחה" }
-        .map { (if (Profile.isMe(c, it.sender)) "אני: " else "תושב: ") + Filter.mask(it.text) }
+        .filter { it.source != "הערה" && it.source != "שיחה" && it.source != Fs.LOG }
+        .map { (if (Profile.isMe(c, it.sender)) "אני: " else "תושב: ") + Filter.mask(CallRecs.brief(it.text)) }
 
     /** Call often; it does at most one ticket every 12 seconds, only with a Gemini key. */
     fun step(c: Context, tickets: List<Fs.Ticket>) {
@@ -23,16 +23,26 @@ object Enricher {
         // also tickets from before version 17, which never counted their messages (count = sumCount = 0)
         val checked = p(c).getStringSet("reqChecked", emptySet()) ?: emptySet()
         // also, once, every open ticket from before the "שיחה חברית" check
-        val t = tickets.firstOrNull { it.status != "closed" && !it.archived && (it.count != it.sumCount || it.summary.isBlank() || (it.status == "new" && it.id !in checked)) &&
-            now - (failed[it.id] ?: 0) > 600_000 } ?: return
+        val waiting = tickets.filter { it.status != "closed" && !it.archived && (it.count != it.sumCount || it.summary.isBlank() || (it.status == "new" && it.id !in checked)) &&
+            now - (failed[it.id] ?: 0) > 600_000 }
+        // what looks urgent goes first
+        val t = waiting.firstOrNull { it.urgent || URGENT.containsMatchIn(it.lastText) } ?: waiting.firstOrNull() ?: return
         busy = true; last = now
         try {
-            val msgs = Fs.ticketMessages(c, t.id) ?: return
-            val e = Ai.enrich(c, texts(c, msgs)) ?: run { failed[t.id] = now; return }
+            val all = Fs.ticketAll(c, t.id) ?: return
+            val msgs = all.filter { it.source != Fs.LOG }
+            // only thanks, stickers, the user's own notes or replies since the last time: nothing to ask the AI
+            val fresh = (t.count - t.sumCount).toInt()
+            if (t.sumCount > 0 && fresh in 1..msgs.size && t.summary.isNotBlank() && !(t.status == "new" && t.id !in checked) &&
+                msgs.takeLast(fresh).all { it.source == "הערה" || it.source == "שיחה" || Profile.isMe(c, it.sender) || Filter.isNoise(it.text) }) {
+                Fs.updateTicket(c, t.id, mapOf("sumCount" to t.count)); return
+            }
+            val e = Ai.enrich(c, texts(c, msgs), Journal.forAi(Journal.entries(all), t.name)) ?: run { failed[t.id] = now; return }
             val v = HashMap<String, Any>()
             v["summary"] = e.summary.ifBlank { "-" }; v["urgent"] = e.urgent; v["sumCount"] = t.count; v["solved"] = e.solved
             if (!t.manual && e.div.isNotBlank()) { v["div"] = e.div; v["dep"] = e.dep }
-            Fs.updateTicket(c, t.id, v)
+            Fs.updateTicket(c, t.id, v, mark = false)
+            if (e.now.isNotBlank() && Fs.setNow(c, t.id, Journal.back(e.now, t.name))) Journal.nowDone(c, t.id)
             p(c).edit().putStringSet("reqChecked", (checked + t.id).toList().takeLast(3000).toSet()).apply()
             // a friendly chat with no request for the office: to the archive by itself (nothing deleted);
             // a real request from the same person later opens a normal ticket
@@ -45,6 +55,7 @@ object Enricher {
         } finally { busy = false }
     }
 
+    private val URGENT = Regex("דחוף|בדחיפות|סכנה|מסוכן|מיידי|הצפה|קצר חשמלי")
     private val FRIENDLY = Regex("שיחה חברית|שיחה אישית|ללא בקשה|בלי בקשה|אין בקשה|ללא טקסט|בלי טקסט|רק תמונ|תמונות בלבד|תמונה בלבד|סטיקר|ללא תוכן|בלי תוכן")
 
     /** New tickets whose summary already says it is a friendly chat with no request: to the archive. */

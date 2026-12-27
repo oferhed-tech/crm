@@ -51,6 +51,7 @@ class WaListener : NotificationListenerService() {
             // keeps the sheet (and Gmail read directly) in sync even when the app is closed
             SheetSync.bg(applicationContext)
             CallRecs.scan(applicationContext)
+            Thread { try { Journal.process(applicationContext) } catch (_: Exception) {} }.start()
             val n = sbn.notification ?: return
             MailLog.seen(applicationContext, sbn.packageName)
             if (sbn.packageName in DIALERS) { call(sbn, n); return }

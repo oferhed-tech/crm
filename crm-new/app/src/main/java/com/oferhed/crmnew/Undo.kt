@@ -56,7 +56,10 @@ object Undo {
             text = "בטל"; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(0xFFE2A23B.toInt()); setPadding(dp(14), dp(6), dp(8), dp(6))
             setOnClickListener {
                 root.removeView(bar)
-                Thread { val ok = restore(a, s); ui.post {
+                Thread { val ok = restore(a, s)
+                    // the journal keeps the lines that were written, and says that the action was taken back
+                    if (ok) s.tickets.last().first.let { id -> if (Fs.putLog(a, id, Fs.newId(), "undo", "בוטל: $label", System.currentTimeMillis())) Journal.mark(a, id) }
+                    ui.post {
                     Toast.makeText(a, if (ok) "בוטל, הפנייה חזרה למה שהייתה" else "הביטול לא הצליח, אין חיבור", Toast.LENGTH_SHORT).show()
                     after() } }.start()
             }

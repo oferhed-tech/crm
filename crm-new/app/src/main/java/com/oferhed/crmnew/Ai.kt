@@ -71,8 +71,33 @@ object Ai {
     /** Who the app works for, in the user's own words (from the wizard), for every prompt. */
     private fun who(c: Context): String {
         val org = Profile.org(c)
-        return if (org.isBlank()) "אתה עוזר לאדם שמטפל בפניות של תושבים ולקוחות."
-               else "אתה עוזר לאדם שמטפל בפניות, ב$org."
+        return (if (org.isBlank()) "אתה עוזר לאדם שמטפל בפניות של תושבים ולקוחות."
+               else "אתה עוזר לאדם שמטפל בפניות, ב$org.") + rulesText(c) + "\n"
+    }
+
+    // ---------- what the AI learns from the user ----------
+
+    /** The user's own rules, in his words (Settings). They go with every request. */
+    fun rules(c: Context): String = prefs(c).getString("rules", "") ?: ""
+    fun setRules(c: Context, v: String) = prefs(c).edit().putString("rules", v.trim().take(1500)).apply()
+    private fun rulesText(c: Context) = rules(c).let { if (it.isBlank()) "" else "\nכללים שהמשתמש קבע, חשוב לפעול לפיהם:\n" + Filter.mask(it) }
+
+    private const val KEEP = 25
+    private fun examples(c: Context, k: String): List<Pair<String, String>> = try {
+        val a = JSONArray(prefs(c).getString("learn_$k", "[]")); (0 until a.length()).map { val o = a.getJSONObject(it); o.getString("x") to o.getString("y") }
+    } catch (e: Exception) { emptyList() }
+
+    /** Remembers a correction (kind: "dept" or "request"), masked and without the name. The newest stay. On the phone only. */
+    @Synchronized fun learn(c: Context, kind: String, text: String, name: String, answer: String) {
+        val x = Journal.hide(text.replace('\n', ' ').trim().take(300), name).take(200)
+        if (x.length < 4 || x == "-" || answer.isBlank()) return
+        val list = (examples(c, kind).filter { it.first != x } + (x to answer)).takeLast(KEEP)
+        prefs(c).edit().putString("learn_$kind", JSONArray().apply { list.forEach { put(JSONObject().put("x", it.first).put("y", it.second)) } }.toString()).apply()
+    }
+    fun learned(c: Context) = examples(c, "dept").size + examples(c, "request").size
+    private fun exampleText(c: Context, kind: String, head: String): String {
+        val e = examples(c, kind)
+        return if (e.isEmpty()) "" else "\n$head\n" + e.joinToString("\n") { "- \"${it.first}\" ← ${it.second}" } + "\n"
     }
 
     @Volatile private var deptCache: Pair<Long, String>? = null
@@ -83,8 +108,9 @@ object Ai {
         val d = Fs.depts(c) ?: return deptCache?.second ?: ""
         val ids = d.map { it.id }.toSet()
         val s = d.filter { it.parent.isEmpty() || it.parent !in ids }.joinToString("\n") { top ->
-            val kids = d.filter { it.parent == top.id }.map { it.name }
-            "- " + top.name + (if (kids.isEmpty()) "" else ": " + kids.joinToString(", "))
+            fun full(x: Fs.Dept) = x.name + (if (x.about.isBlank()) "" else " (מטפלת ב: ${x.about.take(200)})")
+            val kids = d.filter { it.parent == top.id }.map { full(it) }
+            "- " + full(top) + (if (kids.isEmpty()) "" else ": " + kids.joinToString(", "))
         }
         deptCache = System.currentTimeMillis() to s
         return s
@@ -98,7 +124,26 @@ object Ai {
     }
 
     /** One JSON answer for a job, from the provider the user chose; the other one steps in when it is busy. */
-    fun ask(c: Context, system: String, user: String, totalMs: Long = 45_000, job: String = "filter"): Res {
+    fun ask(c: Context, system: String, user: String, totalMs: Long = 45_000, job: String = "filter", wait: Boolean = false): Res {
+        // background work goes one at a time with a breath in between; what the user asked for on the screen goes at once
+        if (wait) synchronized(queue) {
+            val gap = lastBg + 4_000 - System.currentTimeMillis()
+            if (gap > 0) Thread.sleep(gap)
+            try { return askNow(c, system, user, totalMs, job) } finally { lastBg = System.currentTimeMillis() }
+        }
+        return askNow(c, system, user, totalMs, job)
+    }
+    private val queue = Any()
+    @Volatile private var lastBg = 0L
+
+    /** A model that said its limit is reached rests until this time, so it is not asked for nothing. */
+    private val resting = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private fun rest(model: String, body: String) {
+        val secs = Regex("\"retryDelay\"\\s*:\\s*\"(\\d+)").find(body)?.groupValues?.get(1)?.toLongOrNull() ?: 60
+        resting[model] = System.currentTimeMillis() + (if (body.contains("PerDay")) 60 * 60_000L else secs.coerceIn(5, 600) * 1000)
+    }
+
+    private fun askNow(c: Context, system: String, user: String, totalMs: Long, job: String): Res {
         val first = providerFor(c, job)
         val r = askWith(c, first, system, user, totalMs)
         if (r !is Res.Busy) return r
@@ -252,6 +297,7 @@ object Ai {
         for (model in models(key)) {
             val left = until - System.currentTimeMillis()
             if (left < 3000) { trail.add("נגמר הזמן"); busy = true; break }
+            if ((resting[model] ?: 0) > System.currentTimeMillis()) { trail.add("$model: במנוחה, המכסה שלו נגמרה כרגע"); busy = true; continue }
             val gen = JSONObject().put("responseMimeType", "application/json").put("temperature", 0.2)
             if (model.startsWith("gemini-2.5")) gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             val body = JSONObject()
@@ -272,12 +318,13 @@ object Ai {
                     val msg = try { JSONObject(text).getJSONObject("error").optString("message") } catch (e: Exception) { "" }
                     trail.add("$model: $code ${msg.take(70)}".trim())
                     if (code == 404) continue
+                    if (code == 429) rest(model, text)
                     if (code == 429 || code >= 500) { busy = true; continue }
                     lastTrail = trail.joinToString("\n"); lastError = "Gemini קוד $code"
                     return Res.Bad(if (code == 400 || code == 401 || code == 403) "המפתח של Gemini לא התקבל (קוד $code)" else "Gemini קוד $code")
                 }
-                val out = JSONObject(text).getJSONArray("candidates").getJSONObject(0)
-                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+                val ps = JSONObject(text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                val out = (0 until ps.length()).map { ps.getJSONObject(it) }.filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
                 val j = JSONObject(out.substring(out.indexOf('{'), out.lastIndexOf('}') + 1))
                 trail.add("$model: ✓")
                 lastTrail = trail.joinToString("\n"); lastError = ""
@@ -304,10 +351,10 @@ object Ai {
 - "noise": אין מה לטפל: תודה, ברכה, תגובה, מדבקה, תמונה בלי מילים, שיחה אישית או חברית, פרסומת או ניוזלטר.
 - "unclear": אי אפשר לדעת.
 המחלקות:
-""" + deptLines(c) + """
+""" + deptLines(c) + exampleText(c, "request", "החלטות קודמות של המשתמש על הודעות דומות. פעל לפיהן:") + """
 ענה ב-JSON בלבד: {"verdict":"request|noise|unclear","why":"משפט קצר בעברית"}"""
         val user = "שולח: תושב\nהודעות:\n" + texts.joinToString("\n") { "- " + it.take(1500) }
-        return when (val r = ask(c, system, user, totalMs, "filter")) {
+        return when (val r = ask(c, system, user, totalMs, "filter", wait = true)) {
             is Res.Ok -> { val v = r.j.optString("verdict"); (if (v in setOf("request", "noise", "unclear")) v else "unclear") to r.j.optString("why") }
             is Res.Busy -> "retry" to ""
             is Res.Bad -> "unclear" to r.why
@@ -328,7 +375,7 @@ object Ai {
 ענה ב-JSON בלבד: {"topic":"same|new"}"""
         val user = "הפנייה שנסגרה: " + summary.take(400) + (if (place.isNotBlank()) " ($place)" else "") +
             "\nההודעות החדשות:\n" + texts.joinToString("\n") { "- " + it.take(1200) }
-        return when (val r = ask(c, system, user, 40_000, "classify")) {
+        return when (val r = ask(c, system, user, 40_000, "classify", wait = true)) {
             is Res.Ok -> if (r.j.optString("topic") == "same") "same" else "new"
             else -> "new"
         }
@@ -389,13 +436,29 @@ object Ai {
         }
     } catch (e: Exception) { null }
 
-    /** A short summary (in Hebrew) of a recorded phone call. Null when Gemini can't make one now. */
-    fun callSummary(c: Context, audio: java.io.File, mime: String): String? {
+    /** What Gemini wrote about a recorded call: one line for the journal, a summary, and what was said. */
+    data class Call(val line: String, val summary: String, val transcript: String)
+    /** True when the last call was not written out because Gemini was busy (worth another try). */
+    @Volatile var callBusy = false
+
+    /** Takes the three parts out of the answer; an answer without the headings is all summary. */
+    fun parseCall(t: String): Call {
+        val x = t.replace("**", "").trim()
+        val m = Regex("(?s)^\\s*בקצרה:\\s*(.*?)\\s*\\n\\s*סיכום:\\s*(.*?)(?:\\s*\\n\\s*תמלול:\\s*(.*))?$").find(x) ?: return Call("", x.take(1500), "")
+        return Call(m.groupValues[1].replace('\n', ' ').trim().take(300), m.groupValues[2].trim().take(1500), m.groupValues[3].trim().take(30_000))
+    }
+
+    /** One line, a short summary and a transcript (in Hebrew) of a recorded phone call. Null when Gemini can't make one now. */
+    fun callSummary(c: Context, audio: java.io.File, mime: String): Call? {
+        callBusy = false
         val key = geminiKey(c)
         if (key.isBlank() || !audio.exists() || audio.length() < 1000) return null
-        val prompt = """זו הקלטה של שיחת טלפון עם תושב. כתוב סיכום קצר בעברית, 2 עד 4 משפטים, בטקסט רגיל:
-מה התושב ביקש או סיפר, מה נאמר לו, ומה סוכם להמשך (מי, מה, עד מתי) אם נאמר.
-אל תמציא פרטים. אם אין בשיחה שום בקשה, כתוב שזו שיחה חברית בלי בקשה. אם אין דיבור, כתוב רק: (אין דיבור בהקלטה)"""
+        val prompt = """זו הקלטה של שיחת טלפון בין מי שמטפל בפניות לבין תושב. ענה בטקסט רגיל, בעברית, בלי Markdown, בדיוק בשלושת החלקים האלה:
+בקצרה: משפט אחד, עד 20 מילים: מה עלה ומה סוכם
+סיכום: 2 עד 4 משפטים: מה התושב ביקש או סיפר, מה נאמר לו, ומה סוכם להמשך (מי, מה, עד מתי) אם נאמר
+תמלול:
+מה נאמר, מילה במילה, כל דובר בשורה חדשה
+אל תמציא פרטים. אם אין בשיחה שום בקשה, כתוב בסיכום שזו שיחה חברית בלי בקשה. אם אין דיבור, כתוב בקצרה ובסיכום: (אין דיבור בהקלטה)""" + rulesText(c)
         val part = if (audio.length() < 14_000_000) JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
                 .put("data", android.util.Base64.encodeToString(audio.readBytes(), android.util.Base64.NO_WRAP)))
             else JSONObject().put("fileData", JSONObject().put("mimeType", mime).put("fileUri", uploadToGemini(key, audio, mime) ?: return null))
@@ -405,11 +468,11 @@ object Ai {
         for (model in models(key).take(3)) {
             try {
                 val r = geminiPost("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent", key, body, "application/json; charset=utf-8")
-                if (r.first !in 200..299) continue
+                if (r.first !in 200..299) { if (r.first == 429 || r.first >= 500) callBusy = true; continue }
                 val parts = JSONObject(r.second).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
                 val t = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }.trim()
-                if (t.isNotEmpty()) return t.take(1500)
-            } catch (_: Exception) {}
+                if (t.isNotEmpty()) { callBusy = false; return parseCall(t) }
+            } catch (_: Exception) { callBusy = true }
         }
         return null
     }
@@ -444,10 +507,10 @@ object Ai {
 
     // ---------- department, summary, urgency ----------
 
-    data class Enrich(val div: String, val dep: String, val summary: String, val urgent: Boolean, val solved: Boolean, val request: Boolean = true)
+    data class Enrich(val div: String, val dep: String, val summary: String, val urgent: Boolean, val solved: Boolean, val request: Boolean = true, val now: String = "")
 
     /** Which division and department, a one-line summary, and whether it is urgent. Null when Gemini can't answer now. */
-    fun enrich(c: Context, texts: List<String>): Enrich? {
+    fun enrich(c: Context, texts: List<String>, journal: String = ""): Enrich? {
         val system = who(c) + """
 לפניך שיחה עם תושב (ההודעות של מי שמטפל מסומנות "אני:").
 1. שייך את הפנייה לאגף ולמחלקה מהרשימה בלבד. אם לאגף אין מחלקות, dep ריק. אם אין התאמה, div ריק.
@@ -455,14 +518,31 @@ object Ai {
 3. urgent: true רק בסכנה, בטיחות, או משהו שחייב טיפול היום.
 4. solved: true אם ההודעה האחרונה של התושב אומרת שהעניין טופל או מודה על הטיפול.
 5. request: true אם יש בשיחה בקשה, שאלה, תלונה או עניין שצריך טיפול בעבודה. false אם זו רק שיחה חברית או אישית (ברכות, דרישת שלום, חדשות אישיות, בדיחות) בלי שום בקשה. רק תמונות, סטיקרים או ברכות בלי שום טקסט של בקשה: false. אם יש ספק, true.
-האגפים והמחלקות:
-""" + deptLines(c) + """
-ענה ב-JSON בלבד: {"div":"","dep":"","summary":"","urgent":false,"solved":false,"request":true}"""
-        val user = texts.takeLast(30).joinToString("\n") { it.take(800) }
-        val r = ask(c, system, user, job = "classify") as? Res.Ok ?: return null
+6. now: "מצב עכשיו" של הטיפול, לפי יומן הטיפול והשיחה. $NOW_RULE
+האגפים והמחלקות (ב-div וב-dep כתוב רק את השם, בלי הסוגריים):
+""" + deptLines(c) + exampleText(c, "dept", "תיקונים קודמים של המשתמש: מה הייתה הפנייה, ולאיזו מחלקה היא שייכת. פעל לפיהם:") + """
+ענה ב-JSON בלבד: {"div":"","dep":"","summary":"","urgent":false,"solved":false,"request":true,"now":""}"""
+        val user = (if (journal.isBlank()) "" else "יומן הטיפול:\n$journal\n\n") + "השיחה:\n" + texts.takeLast(30).joinToString("\n") { it.take(800) }
+        val r = ask(c, system, user, job = "classify", wait = true) as? Res.Ok ?: return null
         return Enrich(r.j.optString("div"), r.j.optString("dep"), r.j.optString("summary").take(200),
-            r.j.optBoolean("urgent"), r.j.optBoolean("solved"), r.j.optBoolean("request", true))
+            r.j.optBoolean("urgent"), r.j.optBoolean("solved"), r.j.optBoolean("request", true), r.j.optString("now").trim().take(400))
     }
+
+    // ---------- the journal ----------
+
+    private const val NOW_RULE = "משפט אחד או שניים, עד 25 מילים, בעברית פשוטה: מה נעשה, אצל מי זה עכשיו, ומה הצעד הבא אם ידוע. השורות המאוחרות ביומן קובעות. אל תמציא פרטים. אם צריך להזכיר את התושב כתוב [התושב]."
+
+    /** One line for a WhatsApp exchange the user had, and (with [withNow]) "מצב עכשיו" in the same request. */
+    fun exchange(c: Context, talk: List<String>, journal: String, summary: String, withNow: Boolean): Res = ask(c, who(c) + """
+לפניך קטע מהתכתבות בוואטסאפ. "אני" הוא המשתמש שמטפל בפנייה.
+line: משפט אחד קצר ליומן הטיפול, עד 20 מילים, בגוף ראשון ובלשון עבר: מה כתבתי, ומה התושב ענה אם זה חשוב. למשל: "כתבתי ל[התושב] שהגינון מגיעים ביום שלישי, והוא אישר." שמור על תאריכים, שעות והבטחות. אל תמציא פרטים. אם צריך להזכיר את התושב כתוב [התושב].
+""" + (if (withNow) "now: מצב הטיפול עכשיו, לפי היומן וההתכתבות. $NOW_RULE\nענה ב-JSON בלבד: {\"line\":\"\",\"now\":\"\"}" else "ענה ב-JSON בלבד: {\"line\":\"\"}"),
+        "הפנייה: " + Filter.mask(summary).take(300) + "\n\nיומן הטיפול עד עכשיו:\n$journal\n\nההתכתבות:\n" + talk.joinToString("\n"), 45_000, "classify", wait = true)
+
+    /** "מצב עכשיו" from the whole journal. */
+    fun stateNow(c: Context, journal: String, summary: String): Res = ask(c, who(c) + """
+לפניך יומן הטיפול בפנייה, מהישן לחדש. כתוב את "מצב עכשיו". $NOW_RULE
+ענה ב-JSON בלבד: {"now":""}""", "הפנייה: " + Filter.mask(summary).take(300) + "\n\nיומן הטיפול:\n$journal", 45_000, "classify", wait = true)
 
     // ---------- drafts ----------
 
@@ -494,7 +574,7 @@ object Ai {
 זו הודעה מהמנהל. קבע עדיפות: "urgent" (דחוף, היום, מיד), "normal" (רגיל), "later" (כשיהיה זמן).
 אם יש תאריך יעד, כתוב אותו במילים קצרות ("מחר", "יום ה'", "28/12"), אחרת ריק.
 ענה ב-JSON בלבד: {"prio":"urgent|normal|later","due":""}"""
-        val r = ask(c, system, text.take(1500), 25_000, "task") as? Res.Ok ?: return null
+        val r = ask(c, system, text.take(1500), 25_000, "task", wait = true) as? Res.Ok ?: return null
         val p = r.j.optString("prio")
         return (if (p in setOf("urgent", "normal", "later")) p else "normal") to r.j.optString("due").take(30)
     }

@@ -84,6 +84,9 @@ object SheetSync {
     /** When the sheet last took a full copy of the tickets (0 = never). */
     fun okAt(c: Context): Long = p(c).getLong("sheetOkAt", 0)
 
+    /** Changes with every sync that worked. */
+    fun syncedAt(c: Context): Long = p(c).getLong("sheetOkAt", 0)
+
     fun maybe(c: Context, force: Boolean = false) {
         if (!on(c)) return
         if (!force && System.currentTimeMillis() - last < 180_000) return
@@ -95,7 +98,10 @@ object SheetSync {
         return try {
             val started = System.currentTimeMillis()
             val tickets = Fs.tickets(c) ?: run { lastNote = "אין חיבור ל-Firebase"; return false }
-            val tasks = Fs.tasks(c) ?: emptyList()
+            val taskList = Fs.tasks(c); val tasks = taskList ?: emptyList()
+            // Google Tasks: every task of the "משימות" tab. Not sent when one of the lists could not be read.
+            val follow = Fs.followUps(c)
+            val gone = goneIds(c)
             val gmail = wantsGmail(c)
             val body = JSONObject().put("code", code(c)).put("op", "sync").put("gmail", gmail)
                 .put("tickets", JSONArray().apply { tickets.forEach { t -> put(JSONObject()
@@ -107,8 +113,9 @@ object SheetSync {
                 .put("tasks", JSONArray().apply { tasks.forEach { k -> put(JSONObject()
                     .put("id", k.id).put("text", k.text).put("prio", Tasks.label(k.prio)).put("due", k.due)
                     .put("done", if (k.done) "כן" else "").put("from", k.from).put("created", Export.local(k.created))
-                    .put("dueAt", Notify.parseWhen(k.due)?.let { at -> java.text.SimpleDateFormat("yyyy-MM-dd'T'00:00:00'Z'", java.util.Locale.US).format(java.util.Date(at)) } ?: "")) } })
+                    .put("dueAt", dueAt(Tasks.dueDay(k)))) } })
                 .put("gtasks", true)
+            if (taskList != null && follow != null) body.put("gt", gtItems(taskList, follow)).put("gtGone", JSONArray(gone))
             val r = post(url(c), body.toString())
             if (r == null) { lastNote = "הגיליון לא ענה"; return false }
             val j = JSONObject(r)
@@ -120,7 +127,13 @@ object SheetSync {
                     takeMails(c, j.optJSONArray("mails") ?: JSONArray(), me)
                 } else p(c).edit().putString("gmailErr", j.optString("gmailError").ifBlank { "הגיליון לא קרא את ג'ימייל" }.take(120)).apply()
             }
-            p(c).edit().putString("gtasksErr", j.optString("gtasksError")).apply()
+            val gtErr = j.optString("gtasksError")
+            p(c).edit().putString("gtasksErr", gtErr).putInt("gtVer", j.optInt("gtVersion", 1)).apply()
+            if (body.has("gt") && j.optInt("gtVersion", 1) >= 2 && gtErr.isBlank()) {
+                p(c).edit().putLong("gtOkAt", System.currentTimeMillis()).putInt("gtLeft", j.optInt("gtLeft")).apply()
+                forgetGone(c, gone)
+                fromGoogle(c, j.optJSONArray("gtDone") ?: JSONArray())
+            }
             val changes = j.optJSONArray("changes") ?: JSONArray()
             var done = 0
             for (i in 0 until changes.length()) if (apply(c, changes.getJSONObject(i), tickets, tasks)) done++
@@ -129,6 +142,50 @@ object SheetSync {
             p(c).edit().putLong("sheetOkAt", started).apply()
             true
         } catch (e: Exception) { lastNote = "הסנכרון לא הצליח"; false }
+    }
+
+    // ---------- Google Tasks (through the sheet's script) ----------
+
+    private fun dueAt(day: Long) = if (day <= 0) "" else java.text.SimpleDateFormat("yyyy-MM-dd'T'00:00:00.000'Z'", java.util.Locale.US).format(java.util.Date(day))
+
+    /** Google Tasks keeps a date and not an hour, so the hour is written in the notes. */
+    private fun gtItems(tasks: List<Fs.Task>, follow: List<Fs.FollowUp>) = JSONArray().apply {
+        tasks.forEach { k -> put(JSONObject().put("id", k.id).put("text", k.text.take(1000)).put("done", k.done).put("due", dueAt(Tasks.dueDay(k)))
+            .put("notes", listOf(if (k.from.isNotBlank() && Tasks.ofManager(k)) "מאת ${k.from}" else "", if (k.prio != "normal") "עדיפות: ${Tasks.label(k.prio)}" else "",
+                if (k.due.isNotBlank()) "יעד: ${k.due}" else "").filter { it.isNotEmpty() }.joinToString("\n"))) }
+        follow.forEach { f -> put(JSONObject().put("id", f.id).put("text", f.text.take(1000)).put("done", f.done).put("due", dueAt(f.at))
+            .put("notes", listOf(if (f.name.isNotBlank()) "פנייה: ${f.name}" else "", if (f.at > 0) "מתי: ${FollowUps.whenText(f.at)}" else "").filter { it.isNotEmpty() }.joinToString("\n"))) }
+    }
+
+    /** What was ticked or unticked in Google Tasks. The lists are read again, so an edit made meanwhile is not written over. */
+    private fun fromGoogle(c: Context, a: JSONArray) {
+        if (a.length() == 0) return
+        val tasks = Fs.tasks(c) ?: return; val follow = Fs.followUps(c) ?: return
+        for (i in 0 until a.length()) {
+            val id = a.getJSONObject(i).optString("id"); val d = a.getJSONObject(i).optBoolean("done")
+            tasks.firstOrNull { it.id == id }?.let { if (it.done != d) Fs.saveTask(c, it.copy(done = d)) }
+            follow.firstOrNull { it.id == id }?.let { if (it.done != d) FollowUps.setDone(c, it, d) }
+        }
+    }
+
+    /** A task the user deleted in the app: only the copy the app itself made in Google Tasks is taken off. */
+    private val goneLock = Any()
+    private fun setGone(c: Context, f: (List<String>) -> List<String>) = synchronized(goneLock) { p(c).edit().putString("gone", f(goneIds(c)).takeLast(300).joinToString(",")).apply() }
+    private fun goneIds(c: Context) = (p(c).getString("gone", "") ?: "").split(',').filter { it.isNotBlank() }
+    fun gone(c: Context, id: String) { setGone(c) { it + id }; bg(c, true) }
+    private fun forgetGone(c: Context, ids: List<String>) = setGone(c) { it - ids.toSet() }
+
+    /** The line under the tasks: whether they reach Google Tasks, and if not, what to do. */
+    fun gtLine(c: Context): Pair<Boolean, String> {
+        if (!on(c)) return true to ""
+        val err = gtasksErr(c); val at = p(c).getLong("gtOkAt", 0); val left = p(c).getInt("gtLeft", 0)
+        return when {
+            err.isNotBlank() -> false to "Google Tasks לא מחובר. בעורך הסקריפט של הגיליון מריצים פעם אחת את allowGoogleTasks ומאשרים."
+            p(c).getInt("gtVer", 1) < 2 -> false to "סנכרון מלא עם Google Tasks יתחיל אחרי הדבקת הסקריפט המעודכן בגיליון."
+            at == 0L -> true to "עוד לא סונכרן עם Google Tasks"
+            else -> true to "✓ מסונכרן עם Google Tasks · " + java.text.SimpleDateFormat(if (System.currentTimeMillis() - at < 12 * 3_600_000L) "HH:mm" else "dd/MM HH:mm", java.util.Locale.US).format(java.util.Date(at)) +
+                (if (left > 0) " · עוד $left בדרך" else "")
+        }
     }
 
     /** Google's script answers with a redirect to the result; follow it by hand to keep the POST body. */

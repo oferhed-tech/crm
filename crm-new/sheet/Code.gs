@@ -77,9 +77,9 @@ function doPost(e) {
     if (body.tasks) write_(ss, 'משימות מנהל', TABS.tasks, body.tasks.map(function (k) {
       return [k.id, k.text, k.prio, k.due, k.done, k.from, k.created];
     }));
-    var gt = '';
-    if (body.tasks && body.gtasks) { try { gtasks_(body.tasks); } catch (te) { gt = String(te).slice(0, 200); } }
-    return out_({ ok: true, changes: changes, mails: g.mails, gmail: g.me, gmailError: g.error, gtasksError: gt });
+    var gt = '', gr = { done: [], left: 0 };
+    if (body.gt) { try { gr = gtSync_(body.gt, body.gtGone || []); } catch (te) { gt = String(te).slice(0, 200); } }
+    return out_({ ok: true, changes: changes, mails: g.mails, gmail: g.me, gmailError: g.error, gtasksError: gt, gtVersion: 2, gtDone: gr.done, gtLeft: gr.left });
   } catch (err) {
     return out_({ ok: false, error: String(err) });
   } finally {
@@ -118,29 +118,105 @@ function keep_(ss, tickets) {
 }
 
 /**
- * Manager tasks also go to Google Tasks (the default list of this Google account), once each.
- * A task marked done in the app is marked done there too. Nothing else in Google Tasks is touched.
+ * Every task of the app's "משימות" tab also goes to Google Tasks (the default list of this Google account),
+ * once each. "בוצע" goes both ways: ticked in the app it is ticked there, and the other way round.
+ * What each task looked like at the last sync is kept in the script's properties (GT_<id>), and that tells
+ * which side changed. Only tasks the app itself made are touched; the user's own Google tasks never are.
+ *
+ * items: [{ id, text, notes, due, done }], gone: ids the user deleted in the app.
+ * Returns the ticks to copy to the app, and how many tasks still wait for the next sync.
  */
-function gtasks_(tasks) {
+var GT_MAX = 25; // changes in Google Tasks per sync, so the app is not kept waiting
+
+function gtSync_(items, gone) {
   var props = PropertiesService.getScriptProperties();
-  tasks.forEach(function (k) {
-    if (!k.id) return;
-    var gid = props.getProperty('GT_' + k.id);
-    var done = String(k.done) === 'כן';
-    if (!gid) {
-      if (done) return;
-      var t = { title: String(k.text).slice(0, 1000), notes: [k.from ? 'מאת ' + k.from : '', k.prio ? 'עדיפות: ' + k.prio : '', k.due ? 'יעד: ' + k.due : ''].filter(String).join('\n') };
-      if (k.dueAt) t.due = k.dueAt;
-      var made = Tasks.Tasks.insert(t, '@default');
-      props.setProperty('GT_' + k.id, made.id + (done ? '|done' : ''));
-    } else if (done && gid.indexOf('|done') < 0) {
-      try { Tasks.Tasks.patch({ status: 'completed' }, '@default', gid); } catch (x) {}
-      props.setProperty('GT_' + k.id, gid + '|done');
-    }
+  var saved = props.getProperties();
+  var started = new Date();
+  var google = gtRead_(saved.GT_LAST);
+  var writes = 0, left = 0, done = [];
+
+  gone.forEach(function (id) {
+    var s = gtState_(saved['GT_' + id]);
+    if (!s) return;
+    try { Tasks.Tasks.remove('@default', s.g); } catch (x) { if (!gtMissing_(x)) throw x; }
+    props.deleteProperty('GT_' + id);
+    delete saved['GT_' + id];
   });
+
+  items.forEach(function (k) {
+    if (!k.id || gone.indexOf(k.id) >= 0) return;
+    var key = 'GT_' + k.id;
+    var s = gtState_(saved[key]);
+    var hash = gtHash_(k);
+    if (!s) {
+      if (k.done) return; // finished before it ever got there
+      if (writes >= GT_MAX) { left++; return; }
+      var t = { title: String(k.text).slice(0, 1000), notes: String(k.notes || '').slice(0, 4000) };
+      if (k.due) t.due = k.due;
+      var made = Tasks.Tasks.insert(t, '@default'); writes++;
+      props.setProperty(key, JSON.stringify({ g: made.id, d: 0, h: hash }));
+      return;
+    }
+    if (s.x) return; // the user deleted it in Google Tasks: it is not put back
+    var a = k.done ? 1 : 0;
+    var g = google[s.g];
+    if (g === 'deleted') { s.x = 1; props.setProperty(key, JSON.stringify(s)); return; }
+    // what Google has now: read just now, waiting for the app since an earlier sync, or as it was
+    if (g === undefined) g = s.p === undefined ? s.d : s.p;
+    var before = JSON.stringify(s);
+    var patch = null;
+    if (g === a) { s.d = a; delete s.p; }
+    else if (a !== s.d) { patch = a ? { status: 'completed' } : { status: 'needsAction', completed: null }; }
+    else { s.p = g; done.push({ id: k.id, done: g === 1 }); } // changed in Google Tasks
+    if (s.h !== hash) {
+      // a task from before this version has no mark yet: it is only marked, unless it is still open
+      if (s.h || !a) { patch = patch || {}; patch.title = String(k.text).slice(0, 1000); patch.notes = String(k.notes || '').slice(0, 4000); patch.due = k.due || null; }
+      else s.h = hash;
+    }
+    if (patch) {
+      if (writes >= GT_MAX) { left++; if (s.p !== undefined && JSON.stringify(s) !== before) props.setProperty(key, JSON.stringify(s)); return; }
+      writes++;
+      try { Tasks.Tasks.patch(patch, '@default', s.g); } catch (x) { if (!gtMissing_(x)) throw x; s.x = 1; }
+      if (patch.status) { s.d = a; delete s.p; }
+      s.h = hash;
+    }
+    if (JSON.stringify(s) !== before) props.setProperty(key, JSON.stringify(s));
+  });
+  // a minute of overlap, so nothing falls between two syncs
+  props.setProperty('GT_LAST', new Date(started.getTime() - 60000).toISOString());
+  return { done: done, left: left };
 }
 
-/** Run once from the editor to let the script add tasks to Google Tasks. */
+/** The saved mark of a task. The first version of this script kept "<google id>" or "<google id>|done". */
+function gtState_(v) {
+  if (!v) return null;
+  if (v.charAt(0) === '{') return JSON.parse(v);
+  var p = v.split('|');
+  return { g: p[0], d: p[1] === 'done' ? 1 : 0, h: '' };
+}
+
+function gtHash_(k) {
+  var b = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, [k.text, k.notes, k.due].join('\u0001'), Utilities.Charset.UTF_8);
+  return Utilities.base64Encode(b).slice(0, 12);
+}
+
+function gtMissing_(x) { return /not found|404|notFound/i.test(String(x)); }
+
+/** What changed in Google Tasks since the last sync (everything, the first time): id -> 1 done, 0 open, 'deleted'. */
+function gtRead_(since) {
+  var out = {}, page = null, n = 0;
+  do {
+    var q = { maxResults: 100, showCompleted: true, showHidden: true, showDeleted: true };
+    if (since) q.updatedMin = since;
+    if (page) q.pageToken = page;
+    var r = Tasks.Tasks.list('@default', q);
+    (r.items || []).forEach(function (t) { out[t.id] = t.deleted ? 'deleted' : (t.status === 'completed' ? 1 : 0); });
+    page = r.nextPageToken;
+  } while (page && ++n < 30);
+  return out;
+}
+
+/** Run once from the editor to let the script keep the tasks in Google Tasks. */
 function allowGoogleTasks() { Tasks.Tasklists.list({ maxResults: 1 }); }
 
 function takeRequests_(ss) {

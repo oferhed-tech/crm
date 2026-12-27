@@ -23,11 +23,31 @@ import java.util.Locale
 object Dialogs {
     private val ui = Handler(Looper.getMainLooper())
 
-    /** After "טופל": an optional word on how it was closed, kept as a note. Skipping is fine. */
+    /** After "טופל": how it was closed and what happened, in one window. Both are optional; they go to the journal. */
     fun howClosed(a: Activity, t: Fs.Ticket, done: () -> Unit) {
-        val items = arrayOf("נפתר", "הופנה", "לא רלוונטי")
-        AlertDialog.Builder(a, Style.dialogTheme()).setTitle("טופל. איך נסגר?")
-            .setItems(items) { _, i -> Thread { Fs.updateTicket(a, t.id, mapOf("closeReason" to items[i])); Fs.addNote(a, t.id, "איך נסגר: " + items[i]); ui.post { done() } }.start() }
+        val items = listOf("נפתר", "הופנה", "לא רלוונטי")
+        val f = box(a)
+        val group = android.widget.RadioGroup(a).apply { layoutDirection = View.LAYOUT_DIRECTION_RTL }
+        items.forEachIndexed { i, l -> group.addView(android.widget.RadioButton(a).apply {
+            id = i + 1; text = l; textSize = 16f; setTextColor(Style.T.text); setPadding(dp(a, 8), dp(a, 8), dp(a, 8), dp(a, 8))
+            buttonTintList = android.content.res.ColorStateList.valueOf(Style.T.accent)
+        }, android.widget.RadioGroup.LayoutParams(-1, -2)) }
+        val what = EditText(a).apply {
+            textDirection = View.TEXT_DIRECTION_RTL; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE; maxLines = 4
+        }
+        f.addView(group); f.addView(label(a, "מה קרה? (לא חובה)")); f.addView(what)
+        Style.paint(what, a.resources.displayMetrics.density)
+        AlertDialog.Builder(a, Style.dialogTheme()).setTitle("טופל. איך נסגר?").setView(ScrollView(a).apply { addView(f) })
+            .setPositiveButton("שמירה") { _, _ ->
+                val how = items.getOrNull(group.checkedRadioButtonId - 1) ?: ""
+                val txt = what.text.toString().trim()
+                if (how.isEmpty() && txt.isEmpty()) { done(); return@setPositiveButton }
+                Thread {
+                    val line = if (how.isEmpty()) "נסגרה: $txt" else "איך נסגר: $how" + (if (txt.isEmpty()) "" else ". $txt")
+                    val ok = (how.isEmpty() || Fs.updateTicket(a, t.id, mapOf("closeReason" to how))) and Fs.addNote(a, t.id, line)
+                    ui.post { if (!ok) Toast.makeText(a, "הפנייה נסגרה, אבל הסיבה לא נשמרה. אין חיבור.", Toast.LENGTH_LONG).show(); done() }
+                }.start()
+            }
             .setNegativeButton("דלג") { _, _ -> done() }
             .setOnCancelListener { done() }.show()
     }
@@ -77,6 +97,8 @@ object Dialogs {
                         Thread {
                             val snap = Undo.take(a, t.id)
                             val ok = Fs.updateTicket(a, t.id, mapOf("div" to opts[i].first, "dep" to opts[i].second, "divManual" to true))
+                            // the correction teaches the AI where such a request belongs
+                            if (ok && (opts[i].first != t.div || opts[i].second != t.dep)) Ai.learn(a, "dept", t.summary.takeIf { it.isNotBlank() && it != "-" } ?: t.lastText, t.name, names[i])
                             ui.post { if (ok) { Undo.offer(a, "המחלקה שונתה", snap) { done() }; done() } else Toast.makeText(a, "לא נשמר", Toast.LENGTH_SHORT).show() }
                         }.start()
                     }.setNegativeButton("ביטול", null).show()
@@ -240,10 +262,35 @@ object Dialogs {
         }.start()
     }
 
+    // ---------- a phone number from the contacts ----------
+
+    const val PICK_PHONE = 7
+    private var picking: ((String, String) -> Unit)? = null
+
+    /** "מאנשי הקשר" next to a phone field: the phone's own contacts open, and [got] receives the name and the number. */
+    fun contactButton(a: Activity, got: (String, String) -> Unit) = android.widget.Button(a).apply {
+        text = "מאנשי הקשר"; isAllCaps = false
+        setOnClickListener {
+            picking = got
+            try { a.startActivityForResult(android.content.Intent(android.content.Intent.ACTION_PICK, android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI), PICK_PHONE) }
+            catch (e: Exception) { Toast.makeText(a, "אנשי הקשר לא נפתחו", Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    /** Call from onActivityResult with [PICK_PHONE]. */
+    fun pickedPhone(a: Activity, uri: android.net.Uri?) {
+        val f = picking ?: return
+        picking = null
+        try {
+            a.contentResolver.query(uri ?: return, arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use { c -> if (c.moveToFirst()) f(c.getString(0) ?: "", c.getString(1) ?: "") }
+        } catch (_: Exception) { Toast.makeText(a, "לא הצלחתי לקרוא את איש הקשר", Toast.LENGTH_SHORT).show() }
+    }
+
     /** The resident's phone number, saved on the ticket (used to open the right chat). */
     fun phone(a: Activity, t: Fs.Ticket, done: () -> Unit) {
         val e = EditText(a).apply { setText(t.phone); hint = "05X-XXXXXXX"; inputType = InputType.TYPE_CLASS_PHONE }
-        val f = box(a).apply { addView(e) }
+        val f = box(a).apply { addView(e); addView(contactButton(a) { _, p -> e.setText(p) }) }
         AlertDialog.Builder(a, Style.dialogTheme()).setTitle("מספר הטלפון של ${t.name}").setView(f)
             .setPositiveButton("שמירה") { _, _ -> Thread { Fs.updateTicket(a, t.id, mapOf("phone" to e.text.toString().trim())); ui.post { done() } }.start() }
             .setNegativeButton("ביטול", null).show()

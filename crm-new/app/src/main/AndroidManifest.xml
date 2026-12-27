@@ -51,6 +51,11 @@
             android:exported="false" />
 
         <activity
+            android:name=".PickContactsActivity"
+            android:windowSoftInputMode="stateHidden|adjustResize"
+            android:exported="false" />
+
+        <activity
             android:name=".WizardActivity"
             android:exported="false" />
 
@@ -89,6 +94,7 @@
         </activity>
 
         <receiver android:name=".FilterAlarm" android:exported="false" />
+        <receiver android:name=".JournalAlarm" android:exported="false" />
 
         <service
             android:name=".ScreenReader"

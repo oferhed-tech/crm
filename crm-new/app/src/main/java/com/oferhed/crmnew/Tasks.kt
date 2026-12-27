@@ -21,6 +21,11 @@ object Tasks {
     private val LATER = Regex("כשיהיה לך זמן|כשתוכל|לא דחוף|בהזדמנות")
     private val DUE = Regex("(עד |ל)?(היום|מחר|מחרתיים|יום [א-ו]['׳]?|יום (ראשון|שני|שלישי|רביעי|חמישי|שישי)|\\d{1,2}[./]\\d{1,2})")
 
+    /** The day a task is due (midnight), counted from the day it was written, or 0. */
+    fun dueDay(t: Fs.Task): Long = if (t.due.isBlank()) 0 else Notify.dayOf(t.due, Archive.millis(t.created).takeIf { it > 0 } ?: System.currentTimeMillis()) ?: 0
+    /** From the manager (WhatsApp or mail), and not written by the user himself. */
+    fun ofManager(t: Fs.Task) = t.src == "wa" || t.src == "mail"
+
     /** A new task from the manager's words. Gemini suggests the priority; without it, a few words decide. */
     fun make(c: Context, text: String, src: String, from: String): Fs.Task {
         var prio = when { URGENT.containsMatchIn(text) -> "urgent"; LATER.containsMatchIn(text) -> "later"; else -> "normal" }
@@ -72,6 +77,36 @@ object Notify {
 
     private val HEB_DAYS = listOf("ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת")
 
+    private val DATE = Regex("(?<!\\d)(\\d{1,2})[./](\\d{1,2})(?:[./](\\d{2,4}))?(?!\\d)")
+    private val LETTER_DAY = Regex("יום ([א-ו])(?:['׳]|(?=\\s|$))")
+
+    /** The day in the words ("28/12", "יום ה'", "מחר"), at midnight, counted from [base]. Null when there is none. */
+    fun dayOf(words: String, base: Long): Long? {
+        val w = words.replace("־", " ")
+        val cal = Calendar.getInstance().apply { timeInMillis = base; set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0) }
+        DATE.find(w)?.let { m ->
+            val d = m.groupValues[1].toInt(); val mo = m.groupValues[2].toInt()
+            if (d !in 1..31 || mo !in 1..12) return@let
+            val y = m.groupValues[3].toIntOrNull()
+            val from = cal.timeInMillis
+            cal.set(y?.let { if (it < 100) 2000 + it else it } ?: cal.get(Calendar.YEAR), mo - 1, d)
+            // a date without a year that is long past is next year's ("5/1" said in December)
+            if (y == null && from - cal.timeInMillis > 60L * 86_400_000) cal.add(Calendar.YEAR, 1)
+            return cal.timeInMillis
+        }
+        val shift = when {
+            w.contains("מחרתיים") -> 2; w.contains("מחר") -> 1; w.contains("היום") || w.contains("הערב") -> 0
+            else -> {
+                var dow = HEB_DAYS.indexOfFirst { w.contains("יום $it") }
+                if (dow < 0) dow = LETTER_DAY.find(w)?.let { "אבגדהו".indexOf(it.groupValues[1]) } ?: -1
+                if (dow < 0) return null
+                (((dow - (cal.get(Calendar.DAY_OF_WEEK) - 1)) + 7) % 7).let { if (it == 0) 7 else it }
+            }
+        }
+        cal.add(Calendar.DAY_OF_MONTH, shift)
+        return cal.timeInMillis
+    }
+
     /** "מחר ב-9", "בעוד שעתיים", "ביום שלישי ב-10:30", "היום ב-17". Null when no time is understood. */
     fun parseWhen(words: String, now: Long = System.currentTimeMillis()): Long? {
         val w = words.replace("־", " ").trim()
@@ -86,27 +121,16 @@ object Notify {
             }
             return now + mins * 60_000L
         }
-        var dayShift = -1
-        when {
-            w.contains("מחרתיים") -> dayShift = 2
-            w.contains("מחר") -> dayShift = 1
-            w.contains("היום") || w.contains("הערב") -> dayShift = 0
-        }
-        val dow = HEB_DAYS.indexOfFirst { w.contains("יום $it") }
-        if (dow >= 0) {
-            val today = cal.get(Calendar.DAY_OF_WEEK) - 1
-            dayShift = ((dow - today) + 7) % 7
-            if (dayShift == 0) dayShift = 7
-        }
-        val t = Regex("(\\d{1,2})(:(\\d{2}))?").findAll(w).map { it }.lastOrNull { val h = it.groupValues[1].toInt(); h in 0..23 }
-        if (dayShift < 0 && t == null) return null
-        if (dayShift < 0) dayShift = 0
-        cal.add(Calendar.DAY_OF_MONTH, dayShift)
+        val day = dayOf(w, now)
+        val dated = DATE.containsMatchIn(w)
+        val t = Regex("(\\d{1,2})(:(\\d{2}))?").findAll(DATE.replace(w, " ")).lastOrNull { val h = it.groupValues[1].toInt(); h in 0..23 }
+        if (day == null && t == null) return null
+        if (day != null) cal.timeInMillis = day
         var h = t?.groupValues?.get(1)?.toInt() ?: 9
         val mi = t?.groupValues?.get(3)?.toIntOrNull() ?: 0
         if ((w.contains("אחרי הצהריים") || w.contains("בערב") || w.contains("הערב")) && h < 12) h += 12
         cal.set(Calendar.HOUR_OF_DAY, h); cal.set(Calendar.MINUTE, mi)
-        if (cal.timeInMillis <= now) cal.add(Calendar.DAY_OF_MONTH, 1)
+        if (cal.timeInMillis <= now && !dated) cal.add(Calendar.DAY_OF_MONTH, 1)
         return cal.timeInMillis
     }
 }

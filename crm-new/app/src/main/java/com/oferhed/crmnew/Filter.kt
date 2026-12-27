@@ -276,12 +276,15 @@ object Filter {
     /** ✓: open a ticket. */
     @Synchronized fun accept(c: Context, sender: String) {
         val all = load(c); val p = all.optJSONObject(sender) ?: return
+        Ai.learn(c, "request", texts(p).joinToString(" "), sender, "request")
         openOrNew(c, p, texts(p)); all.remove(sender); store(c, all)
     }
 
     /** ✗: not a request. */
     @Synchronized fun dismiss(c: Context, sender: String) {
-        val all = load(c); all.remove(sender); store(c, all)
+        val all = load(c)
+        all.optJSONObject(sender)?.let { Ai.learn(c, "request", texts(it).joinToString(" "), sender, "noise") }
+        all.remove(sender); store(c, all)
     }
 
     fun waitingCount(c: Context): Int {
