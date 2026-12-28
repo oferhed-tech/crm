@@ -142,6 +142,12 @@ object CallRecs {
     fun full(head: String, s: Ai.Call, uri: Uri) = head + "\n" + (if (s.line.isNotEmpty()) "בקצרה: ${s.line}\n" else "") + "סיכום: ${s.summary}" +
         (if (s.transcript.isNotEmpty()) "\n$SCRIPT\n${s.transcript}" else "") + "\n[הקלטה] $uri"
 
+    /** The words are here and the summary is still to come; a summary from before stays until there is a new one. */
+    fun words(head: String, old: String, words: String, uri: Uri): String {
+        val b = brief(old)
+        return (if ("סיכום: " in b) b else head + "\n" + Later.SUMMARY) + "\n$SCRIPT\n$words\n[הקלטה] $uri"
+    }
+
     /** A recorded call's message without its transcript and the recording's address. */
     fun brief(text: String) = text.substringBefore("\n$SCRIPT").substringBefore("\n[הקלטה]")
 
@@ -154,7 +160,7 @@ object CallRecs {
         val len = Regex("(\\d+:\\d{2} דק')").find(b.lineSequence().first())?.value
         val short = Regex("(?m)^בקצרה: (.+)$").find(b)?.groupValues?.get(1)
             ?: b.substringAfter("סיכום: ", "").trim().replace('\n', ' ').let { x -> Regex("^.{15,}?[.!?](?=\\s|$)").find(x)?.value ?: x.take(160) }
-        return "שיחה מוקלטת" + (if (len != null) ", $len" else "") + (if (short.isNotBlank()) ". $short" else if (Later.WAITS in b) " (מחכה לתמלול)" else " (בלי סיכום)")
+        return "שיחה מוקלטת" + (if (len != null) ", $len" else "") + (if (short.isNotBlank()) ". $short" else if (Later.WAITS in b) " (מחכה לתמלול)" else if (Later.SUMMARY in b) " (תומללה, הסיכום בדרך)" else " (בלי סיכום)")
     }
 
     /** Splits a message text into what to show and the recording's address, if any. */

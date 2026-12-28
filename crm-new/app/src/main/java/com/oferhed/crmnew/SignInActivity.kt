@@ -30,13 +30,17 @@ class SignInActivity : Activity() {
         }
         root.addView(TextView(this).apply { text = "המוקד שלי"; textSize = 28f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Style.T.accent); gravity = Gravity.CENTER })
         root.addView(TextView(this).apply {
-            text = "כניסה עם חשבון הגוגל שלך. האפליקציה פותחת לך אזור נעול משלך, ורק אתה רואה את הפניות שלך."
+            text = "כניסה עם חשבון הגוגל שלך. הפניות שלך שמורות באזור שלך."
             textSize = 16f; setTextColor(Style.T.text); gravity = Gravity.CENTER; setPadding(0, dp(14), 0, dp(22))
         })
         go = Button(this).apply { text = "כניסה עם גוגל"; isAllCaps = false; textSize = 17f; setOnClickListener { start() } }
         root.addView(go, LinearLayout.LayoutParams(-1, -2))
         have = Button(this).apply { text = "כבר יש לי מערכת (טלפון חדש)"; isAllCaps = false; textSize = 15f; setOnClickListener { existing() } }
         root.addView(have, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        root.addView(TextView(this).apply {
+            text = "הוזמנת לאפליקציה? נכנסים עם \"כניסה עם גוגל\", גם בטלפון חדש, והפניות שלך חוזרות. הכפתור השני מיועד רק למי שחיבר חשבון גוגל בטלפון הישן, בהגדרות, \"מעבר לטלפון חדש\"."
+            textSize = 13f; setTextColor(Style.T.muted); gravity = Gravity.CENTER; setPadding(0, dp(12), 0, 0)
+        })
         msg = TextView(this).apply { textSize = 14f; setTextColor(Style.T.muted); gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) }
         root.addView(msg)
         setContentView(root)
@@ -82,10 +86,12 @@ class SignInActivity : Activity() {
             Thread {
                 val e = Fs.signInGoogle(this, id)
                 val ok = if (e.isEmpty()) Fs.invited(this) else null
+                // what his other phone already made: the departments, the sheet
+                val known = ok == true && Fs.loadCloud(this)
                 runOnUiThread {
                     when {
                         e.isNotEmpty() -> { go.isEnabled = true; msg.text = e }
-                        ok == true -> { startActivity(Intent(this, MainActivity::class.java)); finish() }
+                        ok == true && known -> { startActivity(Intent(this, MainActivity::class.java)); finish() }
                         ok == false -> {
                             val mail = Fs.email(this); Fs.signOut(this); go.isEnabled = true
                             msg.text = "הכתובת $mail עוד לא ברשימת המוזמנים. אפשר לבקש ממי שנתן לך את האפליקציה להוסיף אותה, ואז ללחוץ שוב."

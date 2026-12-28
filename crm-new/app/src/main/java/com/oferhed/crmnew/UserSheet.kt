@@ -23,6 +23,8 @@ object UserSheet {
     fun id(c: Context) = p(c).getString("id", "") ?: ""
     fun url(c: Context) = p(c).getString("url", "") ?: ""
     fun lastNote(c: Context) = p(c).getString("note", "") ?: ""
+    /** The sheet this user already has, from his other phone. */
+    fun known(c: Context, id: String, url: String) { if (id(c).isEmpty()) p(c).edit().putString("id", id).putString("url", url).commit() }
     private fun note(c: Context, s: String) = p(c).edit().putString("note", s).apply()
     private fun req() = AuthorizationRequest.builder().setRequestedScopes(listOf(Scope(SCOPE))).build()
 
@@ -53,7 +55,11 @@ object UserSheet {
 
     private fun make(c: Context, tok: String?): String {
         if (tok == null) return "ההרשאה לא ניתנה"
-        if (id(c).isNotEmpty()) { sync(c, true); return "הגיליון כבר קיים ומחובר" }
+        if (id(c).isNotEmpty()) {
+            // deleted from the Drive for good: then a new one is made
+            if (Fs.http("GET", "https://sheets.googleapis.com/v4/spreadsheets/${id(c)}?fields=spreadsheetId", null, tok).code != 404) { sync(c, true); return "הגיליון כבר קיים ומחובר" }
+            p(c).edit().remove("id").remove("url").commit()
+        }
         val body = JSONObject()
             .put("properties", JSONObject().put("title", "המוקד שלי - פניות").put("locale", "iw_IL").put("timeZone", "Asia/Jerusalem"))
             .put("sheets", JSONArray().put(JSONObject().put("properties", JSONObject().put("title", TAB).put("rightToLeft", true)
@@ -62,6 +68,7 @@ object UserSheet {
         if (r.code !in 200..299) return "יצירת הגיליון לא הצליחה (${r.code})"
         val j = JSONObject(r.body)
         p(c).edit().putString("id", j.optString("spreadsheetId")).putString("url", j.optString("spreadsheetUrl")).apply()
+        Fs.saveCloud(c, mapOf("sheet" to j.optString("spreadsheetId"), "sheetUrl" to j.optString("spreadsheetUrl")))
         sync(c, true)
         return "נוצר גיליון \"המוקד שלי - פניות\" בדרייב שלך"
     }

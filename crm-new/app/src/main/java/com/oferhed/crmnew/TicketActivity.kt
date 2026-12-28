@@ -45,7 +45,7 @@ class TicketActivity : Activity() {
         textSize = size; setTextColor(color); if (bold) typeface = Style.title(); textDirection = View.TEXT_DIRECTION_RTL
     }
 
-    override fun onResume() { super.onResume(); Undo.showPending(this) { load() }; if (!running) { running = true; tick() } }
+    override fun onResume() { super.onResume(); Undo.showPending(this) { load() }; if (!running) { running = true; seenRev = Later.rev.get(); recs.run(); tick() } }
     override fun onPause() { super.onPause(); running = false; ui.removeCallbacksAndMessages(null) }
 
     /** While the ticket is open: when the AI finished writing its line or "מצב עכשיו", the screen shows it. */
@@ -408,7 +408,7 @@ class TicketActivity : Activity() {
             if (x.kind == "dept" || x.kind == "other") bubble.addView(text(12f, true, Style.T.accent).apply { this.text = x.sender + (if (x.kind == "dept") " (מחלקה)" else "") })
             bubble.addView(text(15f).apply { this.text = x.text })
             bubble.addView(text(10f, color = Style.T.muted).apply { this.text = Export.local(x.at, "HH:mm") + (if (x.source.isNotEmpty()) " · ${x.source}" else "") })
-            if (Words.voiceNoWords(x.text) && Later.has(this, x.id)) bubble.addView(link(if (Later.waits(this, x.id)) "מחכה לתמלול. לנסות עכשיו" else "↻ לנסות שוב לתמלל") { again { Later.retry(applicationContext, x.id) } })
+            if (!mine && VoiceNotes.seconds(x.text) != null) bubble.addView(again(x.id) { Later.retryVoice(applicationContext, x.id, x.sender, x.text, pkgOf(x.source), Archive.millis(x.at)) })
             list.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
                 bottomMargin = dp(4)
                 // in a right-to-left screen, START is the right side
@@ -510,9 +510,8 @@ class TicketActivity : Activity() {
             val brief = CallRecs.brief(m.text)
             if ("סיכום: " in brief) links.addView(link("סיכום") { read("סיכום השיחה", brief.substringAfter("סיכום: ")) })
             CallRecs.transcript(m.text).takeIf { it.isNotEmpty() }?.let { x -> links.addView(link("תמלול") { read("תמלול השיחה", x) }) }
-            if (CallRecs.transcript(m.text).isEmpty() && "סיכום: " !in brief && CallRecs.split(m.text).second != null)
-                links.addView(link(if (Later.waits(this, m.id)) "מחכה לתמלול. לנסות עכשיו" else "↻ לנסות שוב") { again { Later.retryCall(applicationContext, m) } })
             col.addView(links)
+            if (CallRecs.split(m.text).second != null) col.addView(again(m.id) { Later.retryCall(applicationContext, m) })
         }
         val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         meta.addView(text(12f, color = Style.T.muted).apply { text = (if (full) "" else dayName(e.at) + " ") + clock(e.at) + "  " })
@@ -523,10 +522,24 @@ class TicketActivity : Activity() {
         return row
     }
 
-    private fun again(f: () -> Unit) {
-        Toast.makeText(this, "מנסה לתמלל עכשיו", Toast.LENGTH_SHORT).show()
-        Thread { f(); wasWaiting = true }.start()
+    /** "תמלל שנית", and next to it what happens with this recording now. The line changes by itself. */
+    private fun again(msg: String, f: () -> Unit): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val line = text(12f, color = Style.T.muted).apply { text = Later.state(applicationContext, msg); visibility = if (text.isEmpty()) View.GONE else View.VISIBLE; setPadding(0, 0, 0, dp(4)) }
+        row.addView(link("↻ תמלל שנית") { if (!line.text.startsWith("מתמלל")) { line.text = "מתמלל..."; line.visibility = View.VISIBLE; Thread { f() }.start() } })
+        row.addView(line)
+        return row
     }
+
+    private fun pkgOf(source: String) = listOf("com.whatsapp.w4b", "com.whatsapp").firstOrNull { Fs.labelOf(it) == source } ?: "com.whatsapp.w4b"
+
+    /** Draws the ticket again when something happened with a recording. */
+    private val recs = object : Runnable { override fun run() {
+        if (!running) return
+        val r = Later.rev.get(); if (r != seenRev) { seenRev = r; load() }
+        ui.postDelayed(this, 1_500)
+    } }
+    private var seenRev = -1
 
     private fun read(title: String, s: String) {
         AlertDialog.Builder(this, Style.dialogTheme()).setTitle(title).setMessage(s).setPositiveButton("סגירה", null).show()

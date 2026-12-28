@@ -85,7 +85,32 @@ object VoiceNotes {
     /** Length in seconds written in a voice-message notification, e.g. "🎤 הודעה קולית (0:13)" -> 13. */
     fun seconds(text: String): Int? {
         val m = VOICE.find(text) ?: return null
+        // the words of a person about a recording are not a recording
+        if (m.range.first > 8) return null
         return m.groupValues[1].toInt() * 60 + m.groupValues[2].toInt()
+    }
+
+    fun head(sec: Int) = "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)})"
+
+    // ---------- where the recording of a message is ----------
+
+    /** Kept on this phone only, so a message can be written out again. */
+    @Synchronized fun keep(c: Context, id: String, uri: Uri) {
+        val a = try { org.json.JSONArray(p(c).getString("where", "[]")) } catch (_: Exception) { org.json.JSONArray() }
+        val l = (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optString("i") != id }.takeLast(1500) + org.json.JSONObject().put("i", id).put("u", uri.toString())
+        p(c).edit().putString("where", org.json.JSONArray(l).toString()).commit()
+    }
+
+    /** The recording of a message: the one that was kept, or the only one of its time and length. Else null, and why. */
+    fun locate(c: Context, id: String, text: String, at: Long): Pair<Uri?, String> {
+        val a = try { org.json.JSONArray(p(c).getString("where", "[]")) } catch (_: Exception) { org.json.JSONArray() }
+        (0 until a.length()).map { a.getJSONObject(it) }.lastOrNull { it.optString("i") == id }?.let { return Uri.parse(it.getString("u")) to "" }
+        val sec = seconds(text) ?: return null to "לא ידוע אורך ההקלטה"
+        val t = trees(c)
+        if (t.isEmpty()) return null to "צריך לבחור את תיקיית ההודעות הקוליות של וואטסאפ, בהגדרות"
+        val near = try { t.flatMap { recent(c, it, at - LOOK_BACK_MS, 60) } } catch (_: Exception) { return null to "התיקייה של ההודעות הקוליות לא נפתחה" }
+        val same = near.filter { it.modified <= at + 15 * 60_000L && it.size in 1..MAX_BYTES }.filter { r -> lengthMs(c, r.uri)?.let { abs(it / 1000.0 - sec) <= 1.2 } == true }
+        return when (same.size) { 1 -> same[0].uri to ""; 0 -> null to "ההקלטה לא נמצאה בטלפון"; else -> null to "יש כמה הקלטות באותו זמן ובאותו אורך, ולא ברור איזו מהן" }
     }
 
     /**
@@ -109,11 +134,13 @@ object VoiceNotes {
             try {
                 val audio = find(ctx, trees, sec, timestamp)
                 if (audio != null) {
-                    val head = "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)})"
-                    val words = Ai.transcribe(ctx, audio.second, "audio/ogg")
-                    if (!words.isNullOrBlank()) out = "$head: $words"
+                    val head = head(sec)
+                    keep(ctx, Later.idOf(sender, text, pkg, timestamp), audio.first)
+                    val tmp = java.io.File(ctx.cacheDir, "voice_${Fs.sha(key)}.bin")
+                    val h = try { tmp.writeBytes(audio.second); Ai.transcribe(ctx, tmp, "audio/ogg") } finally { tmp.delete() }
+                    if (h.words != null) { out = "$head: ${h.words}"; keep(ctx, Later.idOf(sender, out, pkg, timestamp), audio.first) }
                     // Gemini is busy: the message goes on without its words, and they join it later
-                    else Later.add(ctx, "voice", sender, text, pkg, timestamp, audio.first, "audio/ogg", head, tried = true)
+                    else Later.add(ctx, "voice", sender, text, pkg, timestamp, audio.first, "audio/ogg", head, tried = true, why = h.why)
                 }
             } catch (_: Exception) {}
             done(ctx, key)
@@ -182,21 +209,26 @@ object VoiceNotes {
     )
 
     /** New recordings in the folder and in its newest week sub-folders (WhatsApp keeps one folder per week). */
-    private fun recent(c: Context, tree: Uri, since: Long): List<Rec> {
+    private fun recent(c: Context, tree: Uri, since: Long, weeks: Int = 3): List<Rec> {
         val out = mutableListOf<Rec>()
         val dirs = mutableListOf<Pair<String, String>>()   // name, id
         children(c, tree, DocumentsContract.getTreeDocumentId(tree)) { id, name, mime, modified, size ->
             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) dirs.add(name to id)
             else if (isAudio(name, mime) && modified >= since) out.add(Rec(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, modified, size))
         }
+        var over = false   // the weeks before this one are older than what is looked for
         dirs.filter { !it.first.equals("Sent", true) && !it.first.equals("Private", true) }
             .sortedByDescending { it.first }
-            .take(3)
+            .take(weeks)
             .forEach { (_, dirId) ->
+                if (over) return@forEach
+                var newest = 0L; var any = false
                 children(c, tree, dirId) { id, name, mime, modified, size ->
+                    if (mime != DocumentsContract.Document.MIME_TYPE_DIR) { any = true; newest = maxOf(newest, modified) }
                     if (mime != DocumentsContract.Document.MIME_TYPE_DIR && isAudio(name, mime) && modified >= since)
                         out.add(Rec(DocumentsContract.buildDocumentUriUsingTree(tree, id), id, modified, size))
                 }
+                if (any && newest < since) over = true
             }
         return out
     }

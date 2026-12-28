@@ -52,7 +52,7 @@ class ScreensTest : Base() {
         val a = Robolectric.buildActivity(TicketActivity::class.java, Intent().putExtra("id", id)).setup().get(); val root = a.window.decorView
         wait("the ticket") { texts(root).any { it.contains("מפגע משותף") } }
         all(root).filterIsInstance<TextView>().firstOrNull { it.text.contains("יומן") }?.performClick(); shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(texts(root).joinToString("|"), texts(root).any { it.contains("לנסות שוב") })
+        assertTrue(texts(root).joinToString("|"), texts(root).any { it.contains("תמלל שנית") })
     }
 
     @Test fun theWizardShowsTheMailboxes() {

@@ -202,7 +202,7 @@ object Fs {
     /** On a new phone: opens the first system with the Google account that was linked to it. Returns "" or what went wrong. */
     fun openExisting(c: Context, googleIdToken: String): String = try {
         val j = idp(LEGACY_KEY, googleIdToken, null)
-        val none = "לחשבון הזה אין מערכת קיימת. צריך קודם לחבר אותו בטלפון הישן: הגדרות, מעבר לטלפון חדש."
+        val none = "לחשבון הזה לא חוברה מערכת. מי שהוזמן לאפליקציה נכנס עם \"כניסה עם גוגל\", גם בטלפון חדש. הכפתור הזה מיועד רק למי שחיבר את החשבון בטלפון הישן: הגדרות, מעבר לטלפון חדש."
         if (j == null) idpText() else {
             val id = j.optString("idToken")
             if (j.optBoolean("isNewUser")) {
@@ -322,6 +322,7 @@ object Fs {
 
     /** Send queued messages. Each one: a new message document plus its person's ticket, in one write. */
     fun flush(c: Context) = synchronized(flushLock) {
+        if (closing) return@synchronized
         val gone = HashSet<String>()
         var sent = 0
         var failed = false
@@ -522,7 +523,7 @@ object Fs {
             val tok = token(c) ?: return@synchronized null
             val names = JSONArray(); before.keys.forEach { names.put("$DB/tickets/$it") }
             val r = http("POST", "$ROOTURL:batchGet", JSONObject().put("documents", names).toString(), tok)
-            if (r.code !in 200..299) { if (r.code == 403 || r.code == 400) list = null; return@synchronized null }
+            if (r.code !in 200..299) { if (r.code == 403) refused = true; if (r.code == 403 || r.code == 400) list = null; return@synchronized null }
             val arr = JSONArray(r.body); val fresh = ArrayList<Ticket>()
             for (i in 0 until arr.length()) arr.getJSONObject(i).optJSONObject("found")?.let { fresh.add(parseTicket(it)) }
             val out = (have.filter { it.id !in before } + fresh).sortedByDescending { it.updated }
@@ -546,7 +547,7 @@ object Fs {
                 .put("limit", limit)
             if (offset > 0) sq.put("offset", offset)
             val r = http("POST", "$BASE:runQuery", JSONObject().put("structuredQuery", sq).toString(), tok)
-            if (r.code == 403) { lastStatus = "Firebase עדיין סגור לטלפון הזה"; return null }
+            if (r.code == 403) { refused = true; lastStatus = if (users) "אין גישה לפניות" else "Firebase עדיין סגור לטלפון הזה"; return null }
             if (r.code !in 200..299) return null
             val out = mutableListOf<Ticket>()
             val arr = JSONArray(r.body)
@@ -845,7 +846,70 @@ object Fs {
 
     fun newId(): String = sha(System.nanoTime().toString() + Math.random())
 
-    /** All departments, sorted. On the very first run the list is filled with the 14 departments. */
+    // ---------- what a user's next phone has to know (invited users only) ----------
+
+    /** "city", "empty", or "" before the user chose. */
+    fun deptPick(c: Context): String = prefs(c).getString("deptPick", "") ?: ""
+    fun pickDepts(c: Context, v: String) = prefs(c).edit().putString("deptPick", v).commit()
+    /** The list was made once; a later choice changes nothing. */
+    fun deptsMade(c: Context) = prefs(c).getBoolean("seeded", false)
+
+    /** A few lines kept beside the user's tickets, so another phone does not fill the departments again or make a second sheet. */
+    fun saveCloud(c: Context, v: Map<String, String>): Boolean = try {
+        val tok = token(c)
+        if (!users || tok == null) false else {
+            val f = JSONObject(); val mask = JSONArray(); v.forEach { (k, s) -> f.put(k, str(s)); mask.put(k) }
+            http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(JSONObject().put("update", JSONObject().put("name", "$DB/settings/app").put("fields", f))
+                .put("updateMask", JSONObject().put("fieldPaths", mask)))).toString(), tok).code in 200..299
+        }
+    } catch (e: Exception) { false }
+
+    /** Reads those lines after a sign-in. False: could not check. */
+    fun loadCloud(c: Context): Boolean = try {
+        val tok = token(c)
+        if (!users || tok == null) false else {
+            val r = http("GET", "$BASE/settings/app", null, tok)
+            if (r.code in 200..299) {
+                val f = JSONObject(r.body).optJSONObject("fields") ?: JSONObject()
+                fun s(k: String) = f.optJSONObject(k)?.optString("stringValue").orEmpty()
+                if (s("departments").isNotEmpty()) prefs(c).edit().putString("deptPick", s("departments")).putBoolean("seeded", true).commit()
+                if (s("sheet").isNotEmpty()) UserSheet.known(c, s("sheet"), s("sheetUrl"))
+            }
+            r.code in 200..299 || r.code == 404
+        }
+    } catch (e: Exception) { false }
+
+    /** True when the server refused this user's own place: he may have been taken off the list of the invited. */
+    @Volatile var refused = false
+    @Volatile private var closing = false
+
+    /**
+     * Deletes every document of an invited user, and his sign-in. Only under users/{uid}: the first system never gets here.
+     * True when a last look found nothing left.
+     */
+    fun deleteMine(c: Context): Boolean {
+        if (!isUsers(c)) return false
+        closing = true
+        try {
+            val tok = token(c) ?: return false
+            val mine = "projects/$USERS_PROJECT/databases/(default)/documents/users/" + uidCache.ifEmpty { return false }
+            for (coll in listOf("tickets", "messages", "tasks", "followups", "departments", "settings")) {
+                while (true) {
+                    val r = http("GET", "https://firestore.googleapis.com/v1/$mine/$coll?pageSize=200&mask.fieldPaths=none", null, tok)
+                    if (r.code !in 200..299) return false
+                    val docs = JSONObject(r.body).optJSONArray("documents") ?: break
+                    if (docs.length() == 0) break
+                    val w = JSONArray()
+                    for (i in 0 until docs.length()) docs.getJSONObject(i).getString("name").let { if (it.startsWith("$mine/")) w.put(JSONObject().put("delete", it)) }
+                    if (w.length() == 0 || http("POST", "$ROOTURL:commit", JSONObject().put("writes", w).toString(), tok).code !in 200..299) return false
+                }
+            }
+            try { http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:delete?key=$USERS_KEY", JSONObject().put("idToken", tok).toString(), null) } catch (_: Exception) {}
+            return true
+        } catch (e: Exception) { return false } finally { closing = false }
+    }
+
+    /** All departments, sorted. On the very first run the list is filled: by itself in the first system, by the user's choice in the other. */
     fun depts(c: Context): List<Dept>? {
         return try {
             val tok = token(c) ?: return null
@@ -866,7 +930,7 @@ object Fs {
                 out.add(Dept(d.getString("name").substringAfterLast('/'), s("name"), s("contact"), s("phone"),
                     n("days"), f.optJSONObject("auto")?.optBoolean("booleanValue") ?: false, n("order"), contacts, s("parent"), s("about")))
             }
-            if (out.isNotEmpty() && !prefs(c).getBoolean("seededV2", false)) {
+            if (!users && out.isNotEmpty() && !prefs(c).getBoolean("seededV2", false)) {
                 val writes = JSONArray()
                 var order = (out.maxOfOrNull { it.order } ?: 0) + 1
                 for (name in ADDED_V2) {
@@ -880,7 +944,7 @@ object Fs {
                         JSONObject().put("writes", writes).toString(), tok).code in 200..299)
                     prefs(c).edit().putBoolean("seededV2", true).apply()
             }
-            if (out.isNotEmpty() && !prefs(c).getBoolean("seededV3_" + SUB_V3.hashCode(), false)) {
+            if (!users && out.isNotEmpty() && !prefs(c).getBoolean("seededV3_" + SUB_V3.hashCode(), false)) {
                 val writes = JSONArray()
                 var order = (out.maxOfOrNull { it.order } ?: 0) + 1
                 for ((division, kids) in SUB_V3) {
@@ -900,7 +964,20 @@ object Fs {
                         JSONObject().put("writes", writes).toString(), tok).code in 200..299)
                     prefs(c).edit().putBoolean("seededV3_" + SUB_V3.hashCode(), true).apply()
             }
-            if (out.isEmpty() && !prefs(c).getBoolean("seeded", false)) {
+            // a new user chose in the wizard; until then, and after an empty list, nothing is written
+            if (users && out.isEmpty() && !prefs(c).getBoolean("seeded", false)) {
+                val pick = deptPick(c)
+                if (pick == "city") {
+                    val writes = JSONArray(); var order = 0
+                    fun put(name: String, parent: String): Dept = Dept(newId(), name, "", "", 3, false, order++, emptyList(), parent).also { d -> out.add(d)
+                        writes.put(JSONObject().put("update", JSONObject().put("name", "$DB/departments/${d.id}").put("fields", deptFields(d)))) }
+                    val top = DEFAULT_DEPTS.associateWith { put(it, "") }
+                    for ((division, kids) in SUB_V3) for (k in kids) put(k, top.getValue(division).id)
+                    if (http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code !in 200..299) return null
+                }
+                if (pick.isNotEmpty()) { prefs(c).edit().putBoolean("seeded", true).commit(); saveCloud(c, mapOf("departments" to pick)) }
+            }
+            if (!users && out.isEmpty() && !prefs(c).getBoolean("seeded", false)) {
                 val writes = JSONArray()
                 DEFAULT_DEPTS.forEachIndexed { i, name ->
                     val d = Dept(newId(), name, "", "", 3, false, i)

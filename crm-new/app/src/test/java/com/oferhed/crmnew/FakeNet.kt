@@ -14,6 +14,10 @@ import java.net.URLStreamHandler
 object FakeNet {
     val docs = LinkedHashMap<String, JSONObject>()
     var firestoreDown = false
+    /** The user was taken off the list: his place is closed, and his invitation is not there. */
+    var blocked = false
+    /** The engine for recordings: code and words. */
+    var scribe: () -> Pair<Int, String> = { 503 to "busy" }
     /** (key, model, the resident's words) -> code and verdict. */
     var gemini: (String, String, String) -> Pair<Int, String> = { _, _, _ -> 200 to "request" }
     val asked = ArrayList<Triple<String, String, String>>()
@@ -25,7 +29,7 @@ object FakeNet {
     /** Microsoft: (address, form) -> answer. */
     var microsoft: (String, String) -> Pair<Int, String> = { _, _ -> 500 to "{}" }
 
-    fun reset() { docs.clear(); firestoreDown = false; asked.clear(); gemini = { _, _, _ -> 200 to "request" }; text = { null }; sent = JSONObject(); microsoft = { _, _ -> 500 to "{}" }; sheet = { 200 to "{\"ok\":true}" } }
+    fun reset() { docs.clear(); firestoreDown = false; blocked = false; scribe = { 503 to "busy" }; asked.clear(); gemini = { _, _, _ -> 200 to "request" }; text = { null }; sent = JSONObject(); microsoft = { _, _ -> 500 to "{}" }; sheet = { 200 to "{\"ok\":true}" } }
     fun tickets() = docs.filterKeys { it.contains("/tickets/") }.values.map { it.getJSONObject("fields") }
     fun messages() = docs.filterKeys { it.contains("/messages/") }.values.map { it.getJSONObject("fields") }
 
@@ -34,6 +38,9 @@ object FakeNet {
             if (url.contains("/models?")) return 500 to ""
             val model = url.substringAfter("/models/").substringBefore(":")
             synchronized(asked) { asked.add(Triple(key, model, body)) }
+            if (model == "gemini-transcribe-1") { val (n, w) = scribe()
+                return n to if (n != 200) "{\"error\":{\"message\":\"$w\"}}" else JSONObject().put("candidates", JSONArray().put(JSONObject().put("content", JSONObject().put("parts",
+                    JSONArray().put(JSONObject().put("audioTranscription", JSONObject().put("text", w))))))).toString() }
             val (code, v) = gemini(key, model, body)
             val out = JSONObject().put("verdict", v).put("why", "בדיקה").put("topic", "same").put("priority", "normal")
             return code to if (code != 200) JSONObject().put("error", JSONObject().put("message", "no " + v)).toString() else JSONObject().put("candidates", JSONArray().put(JSONObject().put("content",
@@ -44,6 +51,7 @@ object FakeNet {
         if (url.contains("securetoken") || url.contains("identitytoolkit")) return 200 to "{\"id_token\":\"t\",\"refresh_token\":\"r\",\"user_id\":\"u\",\"expires_in\":\"3600\"}"
         if (firestoreDown) throw IOException("down")
         val path = url.substringAfter("/v1/").substringBefore("?")
+        if (blocked) return (if (path.contains("/invites/")) 404 else 403) to "{}"
         return synchronized(docs) { when {
             path.endsWith(":runQuery") -> {
                 val q = JSONObject(body).getJSONObject("structuredQuery")
@@ -60,6 +68,7 @@ object FakeNet {
                 200 to JSONArray((0 until names.length()).map { n -> docs[names.getString(n)]?.let { JSONObject().put("found", it) } ?: JSONObject().put("missing", names.getString(n)) }).toString()
             }
             path.endsWith(":commit") -> commit(JSONObject(body).getJSONArray("writes"))
+            method == "DELETE" -> { docs.remove(path); 200 to "{}" }
             method == "GET" -> {
                 val d = docs[path]
                 if (d != null) 200 to d.toString()

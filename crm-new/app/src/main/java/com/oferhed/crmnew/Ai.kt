@@ -203,25 +203,25 @@ object Ai {
      * One request with a recording: each light engine, until one answers with words. [body] is made once for the key,
      * because a big file is uploaded to the key's own project. [busy] is told when it is worth trying again later.
      */
-    private fun fromAudio(c: Context, readMs: Int, kind: String, busy: () -> Unit, body: (String) -> ByteArray?): String? {
-        val open = shots(c, Want.Work).filter { s -> !isResting(c, s.key, s.model).also { if (it) busy() } }
+    private fun fromAudio(c: Context, readMs: Int, kind: String, fail: (String) -> Unit, force: Boolean = false, body: (String) -> ByteArray?): String? {
+        val open = shots(c, Want.Work).filter { s -> force || !isResting(c, s.key, s.model).also { if (it) fail("busy") } }
         if (open.isEmpty()) return null
-        val b = try { body(open[0].key.key) } catch (e: Exception) { null } ?: run { busy(); return null }
+        val b = try { body(open[0].key.key) } catch (e: Exception) { null } ?: run { fail("offline"); return null }
         for (s in open) {
             try {
                 count(c, kind, s.model)
                 val r = geminiPost("https://generativelanguage.googleapis.com/v1beta/models/${s.model}:generateContent", s.key.key, b, "application/json; charset=utf-8", readMs = readMs)
                 if (r.first !in 200..299) {
-                    if (badKey(r.first, r.second)) { refused(c, s.key, r.first); break }
+                    if (badKey(r.first, r.second)) { refused(c, s.key, r.first); fail("key"); break }
                     if (r.first == 429) rest(c, s.key, s.model, r.second)
-                    if (r.first == 429 || r.first >= 500) busy()
+                    if (r.first == 429 || r.first >= 500) fail("busy")
                     continue
                 }
                 worked(c, s.key)
                 val parts = JSONObject(r.second).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
                 val t = (0 until parts.length()).map { parts.getJSONObject(it) }.filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }.trim()
                 if (t.isNotEmpty()) return t
-            } catch (_: Exception) { busy() }
+            } catch (_: Exception) { fail("offline") }
         }
         return null
     }
@@ -448,32 +448,87 @@ object Ai {
         } catch (e: Exception) { lastError = "Claude: " + (e.message ?: "").take(60); Res.Busy }
     }
 
-    /** Writes out a voice message (Gemini, or GPT if chosen; Claude does not take audio). Null when it can't now. */
-    fun transcribe(c: Context, audio: ByteArray, mime: String): String? {
-        if (transcriber(c) == "gpt") return transcribeGpt(c, audio) ?: transcribeGemini(c, audio, mime)
-        return transcribeGemini(c, audio, mime) ?: transcribeGpt(c, audio)
+    /** What came out of a recording: the words, or null and why not. */
+    class Heard(val words: String?, val why: String = "", val call: Call? = null)
+
+    /**
+     * Google's engine that only writes out recordings. It has a daily quota of its own, so the filter can't use it up.
+     * It goes first; the light engines are its backup, and write out what it does not take (AMR and 3GP).
+     */
+    private const val SCRIBE = "gemini-transcribe-1"
+    private fun scribeMime(mime: String): String? = when (mime) {
+        "audio/mp4" -> "audio/m4a"; "audio/ogg", "audio/mpeg", "audio/wav", "audio/aac", "audio/m4a" -> mime; else -> null }
+
+    /** Null: no answer, or no words in it. [people]: write who speaks on separate lines (up to 15 minutes). */
+    private fun scribe(c: Context, audio: java.io.File, mime: String, kind: String, people: Boolean, force: Boolean, fail: (String) -> Unit): String? {
+        val type = scribeMime(mime) ?: return null
+        val k = base(c) ?: return null
+        if (!force && isResting(c, k, SCRIBE)) { fail("busy"); return null }
+        for (split in if (people) listOf(true, false) else listOf(false)) {
+            try {
+                val o = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(sound(k.key, audio, type) ?: run { fail("offline"); return null }))))
+                if (split) o.put("generationConfig", JSONObject().put("audioTranscriptionConfig", JSONObject().put("diarization", true)))
+                count(c, kind, SCRIBE)
+                val r = geminiPost("https://generativelanguage.googleapis.com/v1beta/models/$SCRIBE:generateContent", k.key, o.toString().toByteArray(Charsets.UTF_8), "application/json; charset=utf-8")
+                if (r.first == 400 && split) continue
+                if (r.first !in 200..299) {
+                    if (r.first == 429) rest(c, k, SCRIBE, r.second)
+                    if (badKey(r.first, r.second)) { refused(c, k, r.first); fail("key") } else fail("busy")
+                    return null
+                }
+                wake(c, k, SCRIBE); worked(c, k)
+                return said(r.second).ifEmpty { null }
+            } catch (_: Exception) { fail("offline"); return null }
+        }
+        return null
+    }
+
+    /** The words in the engine's answer; a change of speaker starts a new line. */
+    fun said(answer: String): String {
+        val parts = JSONObject(answer).optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts") ?: return ""
+        val out = StringBuilder(); var who = ""
+        for (i in 0 until parts.length()) {
+            val p = parts.getJSONObject(i); val a = p.optJSONObject("audioTranscription")
+            val t = (a?.optString("text") ?: p.optString("text")).trim(); if (t.isEmpty()) continue
+            val w = a?.optString("speakerLabel").orEmpty()
+            if (out.isNotEmpty()) out.append(if (w != who) "\n" else " ")
+            out.append(t); who = w
+        }
+        return out.toString().trim()
+    }
+
+    /** Is there no engine left today that could write out such a recording? */
+    fun audioOut(c: Context, mime: String): Boolean {
+        val b = base(c) ?: return false
+        return (scribeMime(mime) == null || prefs(c).getLong(restKey(b, SCRIBE), 0) > System.currentTimeMillis()) && outOfQuota(c)
+    }
+
+    private fun why(c: Context, mime: String, seen: Set<String>) = when {
+        !hasGemini(c) && gptKey(c).isBlank() -> "אין מפתח Gemini בהגדרות"
+        "key" in seen -> "גוגל לא קיבל את המפתח"
+        audioOut(c, mime) -> "המכסה החינמית להיום נגמרה"
+        "busy" in seen -> "המנוע עמוס"
+        "offline" in seen -> "אין חיבור כרגע"
+        else -> "לא התקבלה תשובה"
+    }
+
+    /**
+     * Writes out a voice message (Gemini, or GPT if chosen; Claude does not take audio).
+     * [force]: the user pressed the button, so also an engine that rests is asked.
+     */
+    fun transcribe(c: Context, audio: java.io.File, mime: String, force: Boolean = false): Heard {
+        val seen = HashSet<String>()
+        fun gemini() = if (!hasGemini(c)) null else scribe(c, audio, mime, "voice", false, force) { seen.add(it) } ?: transcribeGemini(c, audio, mime, force) { seen.add(it) }
+        val t = if (transcriber(c) == "gpt") transcribeGpt(c, audio.readBytes()) ?: gemini() else gemini() ?: transcribeGpt(c, audio.readBytes())
+        return if (t.isNullOrBlank()) Heard(null, why(c, mime, seen)) else Heard(t.take(4000))
     }
 
     /** gemini (default) | gpt: who writes out voice messages. */
     fun transcriber(c: Context): String = prefs(c).getString("transcriber", "gemini") ?: "gemini"
     fun setTranscriber(c: Context, p: String) = prefs(c).edit().putString("transcriber", p).apply()
 
-    /** True when the last Gemini write-out failed because Gemini was busy or over its free limit. */
-    @Volatile var transcribeBusy = false
-
-    private fun transcribeGemini(c: Context, audio: ByteArray, mime: String): String? {
-        transcribeBusy = false
-        if (!hasGemini(c)) return null
-        val body = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
-                .put(JSONObject().put("text", "כתוב מילה במילה מה נאמר בהקלטה, בשפה שבה נאמר. בלי הקדמה ובלי הסבר. אם אין דיבור, כתוב: (אין דיבור)"))
-                .put(JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
-                    .put("data", android.util.Base64.encodeToString(audio, android.util.Base64.NO_WRAP)))))))
-            .put("generationConfig", JSONObject().put("temperature", 0)).toString().toByteArray(Charsets.UTF_8)
-        val t = fromAudio(c, 60_000, "voice", { transcribeBusy = true }) { body }
-        if (t != null) transcribeBusy = false
-        return t?.take(4000)
-    }
+    private fun transcribeGemini(c: Context, audio: java.io.File, mime: String, force: Boolean, fail: (String) -> Unit): String? =
+        fromAudio(c, 60_000, "voice", fail, force) { key -> withFile(key, "כתוב מילה במילה מה נאמר בהקלטה, בשפה שבה נאמר. בלי הקדמה ובלי הסבר. אם אין דיבור, כתוב: (אין דיבור)", audio, mime, 0.0) }
 
     /** One JSON answer from Gemini, trying the next engine when one is busy. A filter check does not wait long for an answer. */
     private fun askGemini(c: Context, system: String, user: String, totalMs: Long, want: Want, kind: String, slow: Boolean): Res {
@@ -660,9 +715,6 @@ object Ai {
 
     /** What Gemini wrote about a recorded call: one line for the journal, a summary, and what was said. */
     data class Call(val line: String, val summary: String, val transcript: String)
-    /** True when the last call was not written out because Gemini was busy (worth another try). */
-    @Volatile var callBusy = false
-
     /** Takes the three parts out of the answer; an answer without the headings is all summary. */
     fun parseCall(t: String): Call {
         val x = t.replace("**", "").trim()
@@ -670,29 +722,50 @@ object Ai {
         return Call(m.groupValues[1].replace('\n', ' ').trim().take(300), m.groupValues[2].trim().take(1500), m.groupValues[3].trim().take(30_000))
     }
 
-    /** One line, a short summary and a transcript (in Hebrew) of a recorded phone call. Null when Gemini can't make one now. */
-    fun callSummary(c: Context, audio: java.io.File, mime: String): Call? {
-        callBusy = false
-        if (!hasGemini(c) || !audio.exists() || audio.length() < 1000) return null
+    private const val BRIEF = """בקצרה: משפט אחד, עד 20 מילים: מה עלה ומה סוכם
+סיכום: 2 עד 4 משפטים: מה התושב ביקש או סיפר, מה נאמר לו, ומה סוכם להמשך (מי, מה, עד מתי) אם נאמר"""
+
+    /**
+     * What was said on a recorded call. The engine for recordings gives only the words, and [callBrief] writes their summary.
+     * When it can't, a light engine writes the words and the summary together.
+     */
+    fun callWords(c: Context, audio: java.io.File, mime: String, people: Boolean, force: Boolean = false): Heard {
+        if (!audio.exists() || audio.length() < 1000) return Heard(null, "ההקלטה ריקה")
+        val seen = HashSet<String>()
+        scribe(c, audio, mime, "call", people, force) { seen.add(it) }?.let { return Heard(it.take(30_000)) }
         val prompt = """זו הקלטה של שיחת טלפון בין מי שמטפל בפניות לבין תושב. ענה בטקסט רגיל, בעברית, בלי Markdown, בדיוק בשלושת החלקים האלה:
-בקצרה: משפט אחד, עד 20 מילים: מה עלה ומה סוכם
-סיכום: 2 עד 4 משפטים: מה התושב ביקש או סיפר, מה נאמר לו, ומה סוכם להמשך (מי, מה, עד מתי) אם נאמר
+$BRIEF
 תמלול:
 מה נאמר, מילה במילה, כל דובר בשורה חדשה
 אל תמציא פרטים. אם אין בשיחה שום בקשה, כתוב בסיכום שזו שיחה חברית בלי בקשה. אם אין דיבור, כתוב בקצרה ובסיכום: (אין דיבור בהקלטה)""" + rulesText(c)
-        val t = fromAudio(c, 300_000, "call", { callBusy = true }) { key -> withFile(key, prompt, audio, mime) } ?: return null
-        callBusy = false
-        return parseCall(t)
+        val t = (if (hasGemini(c)) fromAudio(c, 300_000, "call", { seen.add(it) }, force) { key -> withFile(key, prompt, audio, mime) } else null) ?: return Heard(null, why(c, mime, seen))
+        return parseCall(t).let { Heard(it.transcript, "", it) }
+    }
+
+    /** The summary of a call from its words, masked as every text that leaves the phone. Null when nobody answers now. */
+    fun callBrief(c: Context, words: String, name: String): Call? {
+        val system = who(c) + """
+זה תמלול של שיחת טלפון בין מי שמטפל בפניות לבין תושב. כתוב:
+$BRIEF
+אל תמציא פרטים. אם אין בשיחה שום בקשה, כתוב בסיכום שזו שיחה חברית בלי בקשה.
+ענה ב-JSON בלבד: {"line":"בקצרה","summary":"סיכום"}""" + rulesText(c)
+        val r = ask(c, system, Words.mask(Journal.hide(words, name)).take(20_000), 60_000, "classify", wait = true, kind = "call") as? Res.Ok ?: return null
+        val s = r.j.optString("summary").trim(); if (s.isEmpty()) return null
+        fun back(x: String) = x.replace("[התושב]", WaListener.clean(name).split(" ").first().ifBlank { "התושב" })
+        return Call(back(r.j.optString("line").replace('\n', ' ').trim()).take(300), back(s).take(1500), words)
     }
 
     /** The prompt together with the recording: inside the request, or uploaded first when it is big. */
-    private fun withFile(key: String, prompt: String, audio: java.io.File, mime: String): ByteArray? {
-        val part = if (audio.length() < 14_000_000) JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
-                .put("data", android.util.Base64.encodeToString(audio.readBytes(), android.util.Base64.NO_WRAP)))
-            else JSONObject().put("fileData", JSONObject().put("mimeType", mime).put("fileUri", uploadToGemini(key, audio, mime) ?: return null))
-        return JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
-                .put(JSONObject().put("text", prompt)).put(part))))
-            .put("generationConfig", JSONObject().put("temperature", 0.2)).toString().toByteArray(Charsets.UTF_8)
+    private fun withFile(key: String, prompt: String, audio: java.io.File, mime: String, heat: Double = 0.2): ByteArray? {
+        val part = sound(key, audio, mime) ?: return null
+        return JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)).put(part))))
+            .put("generationConfig", JSONObject().put("temperature", heat)).toString().toByteArray(Charsets.UTF_8)
+    }
+
+    private fun sound(key: String, audio: java.io.File, mime: String): JSONObject? {
+        val o = JSONObject().put("mimeType", mime)
+        if (audio.length() < 14_000_000) return JSONObject().put("inlineData", o.put("data", android.util.Base64.encodeToString(audio.readBytes(), android.util.Base64.NO_WRAP)))
+        return uploadToGemini(key, audio, mime)?.let { JSONObject().put("fileData", o.put("fileUri", it)) }
     }
 
     /** A protocol (in Hebrew) of a recorded meeting. Null when Gemini can't make one now. */

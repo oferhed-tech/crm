@@ -86,7 +86,7 @@ object Admin {
         val d = a.resources.displayMetrics.density
         val box = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL; setPadding((20 * d).toInt(), (8 * d).toInt(), (20 * d).toInt(), 0) }
         box.addView(TextView(a).apply {
-            text = "מי שכתובת הגוגל שלו ברשימה יכול להתקין את האפליקציה ולהיכנס. כל אחד מקבל אזור נעול משלו, נפרד לגמרי מהמערכת שלך."
+            text = "מי שכתובת הגוגל שלו ברשימה יכול להתקין את האפליקציה ולהיכנס. כל אחד מקבל אזור משלו, נפרד לגמרי מהמערכת שלך."
             textSize = 13f; setTextColor(Style.T.muted)
         })
         if (emails.isEmpty()) box.addView(TextView(a).apply { text = "הרשימה ריקה."; textSize = 15f; setPadding(0, (10 * d).toInt(), 0, 0) })
@@ -94,7 +94,7 @@ object Admin {
         box.addView(input)
         val dlg = AlertDialog.Builder(a, Style.dialogTheme()).setTitle("משתמשים חדשים")
             .setItems(emails.map { "✕  $it" }.toTypedArray()) { _, i ->
-                AlertDialog.Builder(a, Style.dialogTheme()).setMessage("להוציא את ${emails[i]} מהרשימה? הוא לא יוכל להיכנס יותר. הפניות שלו לא נמחקות.")
+                AlertDialog.Builder(a, Style.dialogTheme()).setMessage("להוציא את ${emails[i]} מהרשימה? הוא ייחסם מיד. הפניות שלו לא נמחקות, והוא כבר לא יוכל למחוק אותן בעצמו. אם הוא רוצה שיימחקו, שילחץ קודם על \"מחיקת הנתונים שלי\" בהגדרות.")
                     .setPositiveButton("להוציא") { _, _ -> Thread { val ok = remove(a, emails[i]); a.runOnUiThread { Toast.makeText(a, if (ok) "הוצא מהרשימה" else "לא הצליח", Toast.LENGTH_SHORT).show(); open(a) } }.start() }
                     .setNegativeButton("ביטול", null).show()
             }

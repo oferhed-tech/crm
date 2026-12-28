@@ -12,12 +12,34 @@ object Profile {
     private fun p(c: Context) = c.getSharedPreferences("crmnew_profile", Context.MODE_PRIVATE)
 
     /** How the user's own messages are labelled in a ticket. */
-    fun me(c: Context): String = p(c).getString("me", "") ?: ""
-    fun setMe(c: Context, v: String) = p(c).edit().putString("me", v.trim()).apply()
-    /** Names that mean "the user" in saved messages (older versions saved "עופר"). */
+    fun me(c: Context): String { former(c); return p(c).getString("me", "") ?: "" }
+    fun setMe(c: Context, v: String) {
+        val was = former(c) + me(c); val now = v.trim()
+        p(c).edit().putStringSet(FORMER, was.filter { it.isNotEmpty() && it != now }.toSet()).putString("me", now).apply()
+    }
+
+    private const val FORMER = "former"
+    /**
+     * Names the user's own messages were saved under before. The first system has one from the time a single name was
+     * fixed in the code: it is written once in that system's own settings, and no other phone knows it.
+     */
+    private fun former(c: Context): Set<String> {
+        p(c).getStringSet(FORMER, null)?.let { return it }
+        if (Fs.isUsers(c)) return emptySet()
+        val e = p(c).edit().putStringSet(FORMER, setOf(FIRST))
+        if (p(c).getString("me", "").isNullOrBlank()) e.putString("me", FIRST)
+        e.commit()
+        return setOf(FIRST)
+    }
+    private const val FIRST = "עופר"
+
+    /** The title at the top of the app: "המוקד של" and the user's first name. */
+    fun title(c: Context): String = me(c).trim().split(Regex("\\s+")).first().let { if (it.isEmpty()) "המוקד שלי" else "המוקד של $it" }
+
+    /** Is this the user himself, under the name he has now or one he had before? */
     fun isMe(c: Context, sender: String): Boolean {
         val s = WaListener.clean(sender)
-        return s == "אני" || s == "עופר" || (me(c).isNotEmpty() && s == me(c))
+        return s == "אני" || s in former(c) || (me(c).isNotEmpty() && s == me(c))
     }
     fun myLabel(c: Context): String = me(c).ifEmpty { "אני" }
 

@@ -92,7 +92,9 @@ class ReplyTest : Base() {
         shadowOf(c.contentResolver).registerInputStreamSupplier(uri) { "sound".repeat(400).byteInputStream() }
         FakeNet.gemini = { _, _, _ -> 503 to "" }; Later.process(c)
         val id = Later.idOf(dana, "🎤 הודעה קולית (0:10)", wa, at)
-        assertTrue(Later.has(c, id)); assertFalse(Later.waits(c, id))
+        assertTrue(Later.state(c, id), Later.state(c, id).startsWith("לא תומלל"))
+        FakeNet.scribe = { 200 to "יש בור" }; Later.retryVoice(c, id, dana, "🎤 הודעה קולית (0:10)", wa, at); Later.process(c)
+        assertEquals(0, jobs().length())
     }
 
     @Test fun aVoiceMessageInUnclearIsJudgedAgainWithItsWords() {
