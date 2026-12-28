@@ -107,31 +107,24 @@ object CallRecs {
             if (ticket == null) { lastNote = "שיחה מוקלטת עם $who: אין לו פנייה פתוחה, לא נקלטה"; finished(); continue }
             val doc = DocumentsContract.buildDocumentUriUsingTree(t, id)
             val len = try { MediaMetadataRetriever().run { setDataSource(c, doc); val ms = extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0; release(); ms } } catch (_: Exception) { 0L }
-            val tmp = File(c.cacheDir, "callrec.bin")
-            try { c.contentResolver.openInputStream(doc)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } } } catch (_: Exception) { continue }
-            val mime = when (name.substringAfterLast('.').lowercase()) { "amr" -> "audio/amr"; "3gp" -> "audio/3gpp"; "mp3" -> "audio/mpeg"; "wav" -> "audio/wav"; "ogg" -> "audio/ogg"; "aac" -> "audio/aac"; else -> "audio/mp4" }
-            var sum = Ai.callSummary(c, tmp, mime)
-            // Gemini busy: again each minute, up to 3 times in all
-            for (round in 1..2) if (sum == null && Ai.callBusy) { Thread.sleep(60_000); sum = Ai.callSummary(c, tmp, mime) }
-            tmp.delete()
-            val dur = if (len > 0) String.format(Locale.US, "%d:%02d דק'", len / 60000, (len / 1000) % 60) else ""
-            val text = "📞 שיחה מוקלטת" + (if (dur.isNotEmpty()) " · $dur" else "") + "\n" +
-                (if (sum != null) (if (sum.line.isNotEmpty()) "בקצרה: ${sum.line}\n" else "") + "סיכום: ${sum.summary}" + (if (sum.transcript.isNotEmpty()) "\n$SCRIPT\n${sum.transcript}" else "") else "(הסיכום לא נוצר, ההקלטה נשמרה בטלפון)") + "\n[הקלטה] $doc"
-            Fs.add(c, ticket.name, text, "callrec", at, ticket.id)
+            // the call is in its ticket at once; the summary and the words take their place in the same message when Gemini wrote them
+            val head = "📞 שיחה מוקלטת" + (if (len > 0) String.format(Locale.US, " · %d:%02d דק'", len / 60000, (len / 1000) % 60) else "")
+            val text = "$head\n${Later.WAITS}\n[הקלטה] $doc"
+            Fs.enqueue(c, listOf(Fs.item(ticket.name, text, "callrec", at, ticket.id))); Fs.flush(c)
+            Later.add(c, "call", ticket.name, text, "callrec", at, doc, mimeOf(name), head, tried = false)
             finished()
             lastNote = "שיחה מוקלטת עם $who נקלטה"
         }
     }
 
     /**
-     * The open ticket of the person on the recording: the same name, the same phone number (the number in the
-     * file name, or the number saved in the contacts under that name), or, when exactly one open ticket fits,
+     * The open ticket of the person on the recording: the same phone number (the number in the
+     * file name, or the number saved in the contacts under that name), the same name, or, when exactly one open ticket fits,
      * a name that holds the other (for example a title added after the name in WhatsApp).
      */
     private fun openTicket(c: Context, who: String, digits: String): Fs.Idx? {
         val idx = Fs.index(c)
-        idx[WaListener.clean(who)]?.let { if (it.status != "closed") return it }
-        Filter.openByPhone(c, who, digits)?.let { return it }
+        Fs.openTicketOf(c, who, digits)?.let { return it }
         fun norm(s: String) = WaListener.clean(s).filter { it.isLetterOrDigit() }.lowercase()
         val w = norm(who)
         if (w.length < 4) return null
@@ -141,6 +134,13 @@ object CallRecs {
     }
 
     const val SCRIPT = "[תמלול]"
+    const val NONE = "(הסיכום לא נוצר, ההקלטה נשמרה בטלפון)"
+
+    fun mimeOf(name: String) = when (name.substringAfterLast('.').lowercase()) { "amr" -> "audio/amr"; "3gp" -> "audio/3gpp"; "mp3" -> "audio/mpeg"; "wav" -> "audio/wav"; "ogg" -> "audio/ogg"; "aac" -> "audio/aac"; else -> "audio/mp4" }
+
+    /** The message of a call that was written out. */
+    fun full(head: String, s: Ai.Call, uri: Uri) = head + "\n" + (if (s.line.isNotEmpty()) "בקצרה: ${s.line}\n" else "") + "סיכום: ${s.summary}" +
+        (if (s.transcript.isNotEmpty()) "\n$SCRIPT\n${s.transcript}" else "") + "\n[הקלטה] $uri"
 
     /** A recorded call's message without its transcript and the recording's address. */
     fun brief(text: String) = text.substringBefore("\n$SCRIPT").substringBefore("\n[הקלטה]")
@@ -154,7 +154,7 @@ object CallRecs {
         val len = Regex("(\\d+:\\d{2} דק')").find(b.lineSequence().first())?.value
         val short = Regex("(?m)^בקצרה: (.+)$").find(b)?.groupValues?.get(1)
             ?: b.substringAfter("סיכום: ", "").trim().replace('\n', ' ').let { x -> Regex("^.{15,}?[.!?](?=\\s|$)").find(x)?.value ?: x.take(160) }
-        return "שיחה מוקלטת" + (if (len != null) ", $len" else "") + (if (short.isNotBlank()) ". $short" else " (בלי סיכום)")
+        return "שיחה מוקלטת" + (if (len != null) ", $len" else "") + (if (short.isNotBlank()) ". $short" else if (Later.WAITS in b) " (מחכה לתמלול)" else " (בלי סיכום)")
     }
 
     /** Splits a message text into what to show and the recording's address, if any. */

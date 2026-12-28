@@ -110,15 +110,7 @@ class WizardActivity : Activity() {
                 title("תיבות מייל", "ג'ימייל: בוחרים את החשבון שכבר בטלפון, בלחיצה אחת. כשהחלון לגיליון מחובר המיילים נקראים ישירות, ואם לא, מההתראות בטלפון.")
                 for (b in Profile.boxes(this)) page.addView(text(14f).apply { text = "✓ " + Boxes.line(this@WizardActivity, b) })
                 page.addView(btn("חיבור ג'ימייל מהטלפון") { Boxes.chooseGmail(this) })
-                page.addView(text(13f, color = Style.T.muted).apply { text = "תיבה אחרת, למשל אאוטלוק, מוסיפים בהקלדה:"; setPadding(0, dp(12), 0, 0) })
-                var type = "outlook"
-                page.addView(spin(listOf("אאוטלוק", "ג'ימייל")) { type = if (it == 0) "outlook" else "gmail" })
-                val addr = edit("כתובת המייל", "", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-                page.addView(addr)
-                page.addView(btn("+ הוספת התיבה") {
-                    val a = addr.text.toString().trim()
-                    Boxes.askLabel(this, "", a) { label -> Profile.setBoxes(this, Profile.boxes(this) + Profile.Box("", type, a, label)); draw() }
-                })
+                page.addView(btn("+ תיבה אחרת: אאוטלוק, יאהו, iCloud, וואלה ועוד") { Boxes.add(this) { draw() } })
             }
             3 -> {
                 title("הרשאות בטלפון", "כל אחת בלחיצה אחת. אפשר לחזור לכאן מההגדרות.")

@@ -29,10 +29,10 @@ object Tasks {
     fun ofManager(t: Fs.Task) = t.src == "wa" || t.src == "mail"
 
     /** A new task from the manager's words. Gemini suggests the priority; without it, a few words decide. */
-    fun make(c: Context, text: String, src: String, from: String): Fs.Task {
+    fun make(c: Context, text: String, src: String, from: String, asked: (String) -> Pair<String, String> = { Ai.task(c, Filter.mask(it)) ?: ("" to "") }): Fs.Task {
         var prio = when { URGENT.containsMatchIn(text) -> "urgent"; LATER.containsMatchIn(text) -> "later"; else -> "normal" }
         var due = DUE.find(text)?.value?.removePrefix("עד ")?.removePrefix("ל")?.trim() ?: ""
-        if (Ai.anyKey(c)) Ai.task(c, Filter.mask(text))?.let { (p, d) -> prio = p; if (due.isEmpty()) due = d }
+        if (Ai.anyKey(c)) asked(text).let { (p, d) -> if (p.isNotEmpty()) prio = p; if (due.isEmpty()) due = d }
         return Fs.Task(Fs.newId(), text.trim(), prio, due, src, false, Fs.nowTs(), from)
     }
 
@@ -64,7 +64,15 @@ object Tasks {
                 val a = waiting(c)
                 val o = (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("id") !in tried } ?: return
                 val id = o.getString("id"); tried.add(id)
-                val t = make(c, o.getString("text"), o.getString("src"), o.getString("from")).copy(id = id, created = Fs.ts(o.getLong("at")))
+                // the AI is asked once, also when the task can't be saved now and is tried again
+                val t = make(c, o.getString("text"), o.getString("src"), o.getString("from")) { x ->
+                    if (!o.has("prio")) {
+                        val (pr, d) = Ai.task(c, Filter.mask(x)) ?: ("" to "")
+                        o.put("prio", pr).put("dueBy", d)
+                        change(c) { l -> l.map { if (it.optString("id") == id) o else it } }
+                    }
+                    o.optString("prio") to o.optString("dueBy")
+                }.copy(id = id, created = Fs.ts(o.getLong("at")))
                 if (!Fs.saveTask(c, t)) continue
                 change(c) { l -> l.filter { it.optString("id") != id } }
                 if (t.prio == "urgent") Notify.show(c, "משימה דחופה מ${t.from}", t.text, t.id.hashCode())
@@ -86,14 +94,17 @@ object Notify {
             nm.createNotificationChannel(NotificationChannel(CH, "משימות ותזכורות", NotificationManager.IMPORTANCE_HIGH))
     }
 
-    fun show(c: Context, title: String, text: String, id: Int, ticketId: String = "", action: String = "") {
+    fun cancel(c: Context, id: Int) { try { c.getSystemService(NotificationManager::class.java)?.cancel(id) } catch (_: Exception) {} }
+
+    fun show(c: Context, title: String, text: String, id: Int, ticketId: String = "", action: String = "", buttons: List<Pair<String, PendingIntent>> = emptyList()) {
         try {
             channel(c)
             val open = Intent(c, if (ticketId.isEmpty()) MainActivity::class.java else TicketActivity::class.java)
                 .putExtra("id", ticketId).putExtra("action", action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val pi = PendingIntent.getActivity(c, id, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val n = Notification.Builder(c, CH).setSmallIcon(R.drawable.ic_app).setContentTitle(title).setContentText(text)
-                .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(pi).setAutoCancel(true).build()
+                .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(pi).setAutoCancel(true)
+                .apply { buttons.forEach { (l, p) -> addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, l, p).build()) } }.build()
             c.getSystemService(NotificationManager::class.java)?.notify(id, n)
         } catch (_: Exception) {}
     }

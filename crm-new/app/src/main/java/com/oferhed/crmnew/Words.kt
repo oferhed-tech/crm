@@ -71,7 +71,7 @@ object Words {
     private fun verb(w: String) = w.length > 3 && w.endsWith("תי")
 
     /** "רחוב הרצל 10": the word street, the name and the house number. What comes after stays. */
-    private fun streets(s: String): String {
+    private fun streets(s: String, found: MutableList<String>? = null): String {
         val out = StringBuilder()
         var pos = 0
         while (pos < s.length) {
@@ -95,15 +95,30 @@ object Words {
                 end = names[n].second
             }
             if (end < 0) { out.append(s, pos, m.range.last + 1); pos = m.range.last + 1; continue }
+            found?.add(names.filter { it.second <= end }.joinToString(" ") { it.first })
             out.append(s, pos, m.range.first).append(HIDDEN_ADDRESS); pos = end
         }
         return out.append(s, pos, s.length).toString()
     }
 
+    /** The names of the streets written in the text (without house numbers), by the same rules that hide them from the AI. */
+    fun streetsIn(s: String): Set<String> {
+        val l = ArrayList<String>(); numbered(streets(s, l), l)
+        return l.map { it.replace(Regex("[\"'׳״.,]"), "").trim() }.filter { it.length > 1 }.toSet()
+    }
+    /** The same street, also with one of the letters before it ("בהרצל"). */
+    fun sameStreet(a: String, b: String): Boolean {
+        fun f(x: String) = x.replace('־', ' ').replace('-', ' ').trim()
+        val x = f(a); val y = f(b)
+        return x == y || (x.length == y.length + 1 && x[0] in "בלמוה" && x.drop(1) == y) || (y.length == x.length + 1 && y[0] in "בלמוה" && y.drop(1) == x)
+    }
+    /** An everyday word, that is not a name. */
+    fun common(w: String) = plain(w) || verb(w)
+
     private val BARE = Regex("(?<![א-ת\\[])($HEB)(?=\\s+\\d)")
 
     /** "הרצל 10", "בן גוריון 5/3": a name followed by a house number, without the word street. */
-    private fun numbered(s: String): String {
+    private fun numbered(s: String, found: MutableList<String>? = null): String {
         val out = StringBuilder()
         var pos = 0
         for (m in BARE.findAll(s)) {
@@ -115,6 +130,7 @@ object Words {
             var from = m.range.first
             val before = Regex("($HEB)\\s+$").find(s.substring(pos, from))
             if (before != null) before.groupValues[1].let { b -> if (b in STARTS || (b.length > 2 && b[0] in "בלמו" && b.drop(1) in STARTS)) from = pos + before.range.first }
+            found?.add(s.substring(from, m.range.last + 1).trim())
             out.append(s, pos, from).append(HIDDEN_ADDRESS); pos = end
         }
         return out.append(s, pos, s.length).toString()

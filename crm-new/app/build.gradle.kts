@@ -46,6 +46,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    packaging { resources { excludes += listOf("META-INF/NOTICE.md", "META-INF/LICENSE.md") } }
     kotlinOptions { jvmTarget = "17" }
 }
 
@@ -56,6 +57,10 @@ dependencies {
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     implementation("com.google.android.gms:play-services-auth:21.2.0")
+    // private mailboxes (IMAP), read straight from the phone
+    implementation("com.sun.mail:android-mail:1.6.7")
+    implementation("com.sun.mail:android-activation:1.6.7")
+    testImplementation("com.icegreen:greenmail:1.6.15") { exclude(group = "com.sun.mail"); exclude(group = "jakarta.activation"); exclude(group = "com.sun.activation"); exclude(group = "junit") }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.13")
 }

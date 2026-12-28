@@ -39,6 +39,7 @@ class TicketActivity : Activity() {
     private var openJournal = false
     private var running = false
     private var wasWaiting = false
+    private var hurried = false
 
     private fun text(size: Float, bold: Boolean = false, color: Int = Style.T.text) = TextView(this).apply {
         textSize = size; setTextColor(color); if (bold) typeface = Style.title(); textDirection = View.TEXT_DIRECTION_RTL
@@ -60,6 +61,11 @@ class TicketActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        // back from the contacts, saved or not: the ticket takes the name the number is saved under now
+        if (requestCode == Who.ADD) t?.let { tk -> Thread {
+            val n = Who.nameTicket(this, tk)
+            ui.post { if (n.isNotEmpty()) Toast.makeText(this, "נשמר. הפנייה נקראת עכשיו \"$n\"", Toast.LENGTH_LONG).show(); load() }
+        }.start() }
         if (requestCode == Dialogs.PICK_PHONE && resultCode == RESULT_OK) Dialogs.pickedPhone(this, data?.data)
     }
 
@@ -107,12 +113,17 @@ class TicketActivity : Activity() {
             val allFu = Fs.followUps(this) ?: emptyList()
             val fu = allFu.filter { it.ticket == id }
             val mts = if (tk != null && Meetings.allowed(this)) Meetings.forTab(this, allFu).also { Meetings.link(it, listOf(tk)) }.filter { it.ticket == id } else emptyList()
+            val num = tk?.let { Who.nine(Wa.phoneFor(this, it)) }.orEmpty()
+            val same = if (num.isEmpty()) emptyList() else (Fs.tickets(this) ?: emptyList()).filter { it.id != id && it.status != "closed" && Who.nine(it.phone.ifBlank { Who.numberIn(it.name) }) == num }
             ui.post {
-                follow = fu; meets = mts
+                follow = fu; meets = mts; twins = same
                 if (tk == null) { head.removeAllViews(); body.removeAllViews(); list.removeAllViews(); head.addView(text(14f, color = Style.T.danger).apply { this.text = "אין חיבור, או שהפנייה אוחדה עם אחרת." }); return@post }
                 t = tk; all = m ?: emptyList(); msgs = all.filter { it.source != Fs.LOG }
                 // a ticket from before the journal gets its "מצב עכשיו" the first time it is opened
                 if (m != null && tk.now.isBlank() && !tk.nowManual && tk.status != "closed" && !tk.archived && Ai.anyKey(this)) { Journal.want(this, id); wasWaiting = true }
+                // what waits for its quiet minute is written now that the ticket is open
+                else if (!hurried && Journal.waiting(this, id)) { Journal.want(this, id, missing = false); wasWaiting = true }
+                hurried = true
                 showHead(tk); showMsgs(m)
                 if (intent.getStringExtra("action") == "mail") { intent.removeExtra("action"); openMail() }
                 if (intent.getStringExtra("action") == "remind") { intent.removeExtra("action"); DeptRemind.open(this, tk) { load() } }
@@ -138,6 +149,7 @@ class TicketActivity : Activity() {
             setOnClickListener { more(tk) }
         }, LinearLayout.LayoutParams(dp(40), dp(40)))
         head.addView(top)
+        phoneLine(tk)
 
         val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(4)) }
         chips.addView(chip("● " + (Fs.ONE[tk.status] ?: tk.status), color = Style.statusColor(tk.status)) { statusMenu(tk) })
@@ -166,22 +178,80 @@ class TicketActivity : Activity() {
             setOnClickListener { FollowUps.edit(this@TicketActivity, tk.id, tk.name, f) { load() } }
         })
         for (mt in meets) body.addView(note("📅 פגישה: " + mt.title + " · " + Meetings.day(mt) + " " + Meetings.time(mt)))
+        if (tk.hazard.isNotEmpty()) body.addView(note("🔗 ${Hazard.titleOf(this, tk.hazard)}: מפגע משותף עם פניות נוספות. לחיצה מציגה אותן.").apply { setTextColor(Style.T.accent)
+            setOnClickListener { Thread { val every = Fs.tickets(this@TicketActivity) ?: emptyList(); ui.post { HazardDialog.open(this@TicketActivity, tk.hazard, every) { load() } } }.start() } })
+        twin(tk)
         if (tk.archived) body.addView(note("🗄 הפנייה בארכיון. אפשר להחזיר אותה מהתפריט ⋮."))
         if (tk.aliases.isNotEmpty()) body.addView(note("גם בשם: " + tk.aliases.joinToString(", ") + ". הכול בפנייה אחת."))
+        Auto.last(this, tk.id)?.takeIf { it.to.optString("status") == tk.status }?.let { m ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Style.T.soft) }
+            }
+            row.addView(text(14f).apply { this.text = "🔁 " + m.label })
+            val links = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            links.addView(link("החזרה") { Thread { val ok = Auto.back(this, tk.id); ui.post { Toast.makeText(this, if (ok) "הוחזר למה שהיה" else "לא הצלחתי להחזיר. נסה שוב.", Toast.LENGTH_SHORT).show(); load() } }.start() })
+            if (m.dept) links.addView(link("מחלקה אחרת") { Dialogs.classify(this, tk) { load() } })
+            links.addView(link("בסדר, להסתיר") { Auto.forget(this, tk.id); load() })
+            row.addView(links)
+            body.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(4) })
+        }
         if (tk.solved && tk.status != "closed") {
             val ask = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10), dp(6), dp(10), dp(6))
                 background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setStroke(dp(1), Style.T.accent) }
             }
-            ask.addView(text(14f).apply { this.text = "נראה שטופל. לסגור?" }, LinearLayout.LayoutParams(0, -2, 1f))
-            ask.addView(Button(this).apply { this.text = "לסגור"; setOnClickListener { setStatus("closed", "נסגרה אחרי שהתושב כתב שטופל") } })
-            ask.addView(Button(this).apply { this.text = "לא"; setOnClickListener { Thread { Fs.updateTicket(this@TicketActivity, tk.id, mapOf("solved" to false)); ui.post { load() } }.start() } })
+            ask.addView(text(14f).apply { this.text = "נראה שהטיפול הסתיים. לסגור?" }, LinearLayout.LayoutParams(0, -2, 1f))
+            ask.addView(Button(this).apply { this.text = "לסגור"; setOnClickListener { setStatus("closed", "נסגרה אחרי שהטיפול הסתיים") } })
+            ask.addView(Button(this).apply { this.text = "עוד לא"; setOnClickListener { Thread { Auto.hideNote(this@TicketActivity, tk.id); Fs.updateTicket(this@TicketActivity, tk.id, mapOf("solved" to false)); ui.post { load() } }.start() } })
             body.addView(ask, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4); bottomMargin = dp(4) })
         }
 
         Style.paint(body, resources.displayMetrics.density)
         Style.paint(head, resources.displayMetrics.density)
     }
+
+    /** The number, always on the ticket: a tap copies it. A number that is not in the contacts can be added to them; a missing one can be typed. */
+    private fun phoneLine(tk: Fs.Ticket) {
+        val phone = Wa.phoneFor(this, tk)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(46), dp(2), 0, 0) }
+        row.addView(text(14f, color = Style.T.muted).apply {
+            this.text = if (phone.isBlank()) "חסר מספר טלפון" else "\u2066" + phone.trim() + "\u2069"
+            if (phone.isNotBlank()) setOnClickListener { Wa.copy(this@TicketActivity, phone.trim()); Toast.makeText(this@TicketActivity, "המספר הועתק", Toast.LENGTH_SHORT).show() }
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        if (phone.isBlank()) row.addView(chip("＋ הוספת מספר", color = Style.T.accent) { Dialogs.phone(this, tk) { load() } })
+        else if (Who.nameOf(this, phone).isEmpty()) row.addView(chip("הוספה לאנשי קשר", color = Style.T.accent) { addContact(tk, phone) })
+        head.addView(row)
+    }
+
+    private fun addContact(tk: Fs.Ticket, phone: String) {
+        // without this permission the app can't see the name that is saved, so it asks for it first
+        if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            pendingDo = { pickContact(tk, phone) }
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 9); return
+        }
+        pickContact(tk, phone)
+    }
+    private fun pickContact(tk: Fs.Ticket, phone: String) {
+        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("הוספה לאנשי קשר")
+            .setItems(arrayOf("איש קשר חדש", "להוסיף לאיש קשר קיים")) { _, i -> Who.add(this, phone, tk.name, i == 1) }
+            .setNegativeButton("ביטול", null).show()
+    }
+
+    /** Another open ticket with the same number: offered for joining, never joined alone. */
+    private fun twin(tk: Fs.Ticket) {
+        val o = twins.firstOrNull() ?: return
+        body.addView(note("👥 יש עוד פנייה פתוחה עם אותו מספר: ${o.name}. לחיצה מאחדת אותן.").apply {
+            setTextColor(Style.T.accent)
+            setOnClickListener { AlertDialog.Builder(this@TicketActivity, Style.dialogTheme()).setTitle("לאחד את הפניות?")
+                .setMessage("כל מה שבפנייה של ${o.name} יעבור לפנייה הזאת.")
+                .setPositiveButton("לאחד") { _, _ -> Thread {
+                    val snap = Undo.takeMerge(this@TicketActivity, o.id, tk.id); val ok = Fs.merge(this@TicketActivity, o, tk)
+                    ui.post { if (ok) Undo.offer(this@TicketActivity, "הפניות אוחדו", snap) { load() } else Toast.makeText(this@TicketActivity, "לא הצלחתי לאחד. נסה שוב.", Toast.LENGTH_LONG).show(); load() }
+                }.start() }.setNegativeButton("ביטול", null).show() }
+        })
+    }
+    private var twins: List<Fs.Ticket> = emptyList()
 
     private fun note(s: String) = text(13f).apply {
         this.text = s; setPadding(dp(10), dp(6), dp(10), dp(6))
@@ -277,7 +347,7 @@ class TicketActivity : Activity() {
     /** The resident's number: saved on the ticket, or found once in the phone's contacts (with permission). */
     private fun withPhone(then: (String) -> Unit) {
         val tk = t ?: return
-        if (tk.phone.isNotBlank()) { then(tk.phone); return }
+        Wa.phoneFor(this, tk).let { if (it.isNotBlank()) { then(it); return } }
         if (checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             pendingDo = then
             requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 9); return
@@ -293,6 +363,7 @@ class TicketActivity : Activity() {
         val f = pendingDo ?: return
         pendingDo = null
         val tk = t ?: return
+        if (requestCode == 9 && grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) Toast.makeText(this, "בלי הרשאה לאנשי הקשר אי אפשר לראות איך המספר שמור", Toast.LENGTH_LONG).show()
         val p = if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) Wa.phoneOf(this, tk.name) else ""
         if (p.isNotBlank()) Thread { Fs.updateTicket(this, tk.id, mapOf("phone" to p)) }.start()
         f(p)
@@ -300,7 +371,7 @@ class TicketActivity : Activity() {
 
     private fun openChat(textToType: String) {
         val tk = t ?: return
-        withPhone { p -> Wa.open(this, p, textToType, business = tk.source.contains("עסקי") || tk.source.isEmpty() || !tk.source.contains("וואטסאפ")) }
+        withPhone { p -> Wa.open(this, p, textToType, business = tk.business, name = tk.name) }
     }
 
     private fun openMail() {
@@ -333,8 +404,11 @@ class TicketActivity : Activity() {
                 setPadding(dp(10), dp(6), dp(10), dp(6))
                 background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (mine) Style.T.mine else Style.T.surface) }
             }
+            // in a mail conversation someone else can write too
+            if (x.kind == "dept" || x.kind == "other") bubble.addView(text(12f, true, Style.T.accent).apply { this.text = x.sender + (if (x.kind == "dept") " (מחלקה)" else "") })
             bubble.addView(text(15f).apply { this.text = x.text })
             bubble.addView(text(10f, color = Style.T.muted).apply { this.text = Export.local(x.at, "HH:mm") + (if (x.source.isNotEmpty()) " · ${x.source}" else "") })
+            if (Words.voiceNoWords(x.text) && Later.has(this, x.id)) bubble.addView(link(if (Later.waits(this, x.id)) "מחכה לתמלול. לנסות עכשיו" else "↻ לנסות שוב לתמלל") { again { Later.retry(applicationContext, x.id) } })
             list.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
                 bottomMargin = dp(4)
                 // in a right-to-left screen, START is the right side
@@ -436,6 +510,8 @@ class TicketActivity : Activity() {
             val brief = CallRecs.brief(m.text)
             if ("סיכום: " in brief) links.addView(link("סיכום") { read("סיכום השיחה", brief.substringAfter("סיכום: ")) })
             CallRecs.transcript(m.text).takeIf { it.isNotEmpty() }?.let { x -> links.addView(link("תמלול") { read("תמלול השיחה", x) }) }
+            if (CallRecs.transcript(m.text).isEmpty() && "סיכום: " !in brief && CallRecs.split(m.text).second != null)
+                links.addView(link(if (Later.waits(this, m.id)) "מחכה לתמלול. לנסות עכשיו" else "↻ לנסות שוב") { again { Later.retryCall(applicationContext, m) } })
             col.addView(links)
         }
         val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -445,6 +521,11 @@ class TicketActivity : Activity() {
         row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
         if (e.ai && full) row.addView(link("✎") { ask("עריכת השורה", e.text) { s -> Thread { val ok = Journal.reword(this, id, e, s); ui.post { saved(ok) } }.start() } }.apply { contentDescription = "עריכת השורה"; setPadding(dp(12), dp(4), dp(4), dp(12)) })
         return row
+    }
+
+    private fun again(f: () -> Unit) {
+        Toast.makeText(this, "מנסה לתמלל עכשיו", Toast.LENGTH_SHORT).show()
+        Thread { f(); wasWaiting = true }.start()
     }
 
     private fun read(title: String, s: String) {

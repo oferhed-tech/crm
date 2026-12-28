@@ -74,6 +74,12 @@ class MainActivity : Activity() {
     private lateinit var big2: TextView
     private lateinit var unclearBtn: TextView
     private lateinit var unclearBox: LinearLayout
+    private lateinit var inboxScroll: ScrollView
+    private lateinit var searchBox: EditText
+    private var unclearItems: List<Filter.Pending> = emptyList()
+    private var unclearWait = 0
+    private var showRejected = false
+    private var showLater = false
     private lateinit var list: LinearLayout
     private lateinit var footer: TextView
     // tasks
@@ -140,7 +146,7 @@ class MainActivity : Activity() {
         unclearBtn = TextView(this).apply {
             textSize = 15f; gravity = Gravity.CENTER; setTextColor(onHead); setPadding(0, dp(11), 0, dp(11))
             background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(if (Style.darkHead()) 0x1FFFFFFF else Style.T.surface); setStroke(dp(1), if (Style.darkHead()) 0x33FFFFFF else Style.T.border) }
-            setOnClickListener { status = "new"; render() }
+            setOnClickListener { openUnclear() }
         }
         acts.addView(unclearBtn, LinearLayout.LayoutParams(0, -2, 1f))
         summary.addView(acts)
@@ -200,8 +206,12 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i) }
+    /** What a notification asked to open. */
+    private fun openAsked() { when (intent?.getStringExtra("action")) { "mailfault" -> { intent.removeExtra("action"); Boxes.showFaults(this) }; "morning" -> { intent.removeExtra("action"); Morning.open(this) } } }
+
     override fun onResume() {
-        super.onResume(); running = true; Hourly.arm(applicationContext); tick()
+        super.onResume(); running = true; Hourly.arm(applicationContext); Morning.arm(applicationContext); tick(); openAsked()
         Undo.showPending(this) { refresh() }
         if (tab == "tasks") loadTasks() else Thread { Fs.followUps(this)?.let { FollowUps.rescheduleAll(this, it) } }.start()
     }
@@ -223,17 +233,24 @@ class MainActivity : Activity() {
         warn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inbox.addView(warn)
         val search = EditText(this).apply {
-            hint = "חיפוש לפי שם, טלפון או נושא"; textSize = 15f; setSingleLine(); textDirection = View.TEXT_DIRECTION_RTL
+            hint = "חיפוש, או שאלה בחופשי"; imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, _, _ -> question(); true }; textSize = 15f; setSingleLine(); textDirection = View.TEXT_DIRECTION_RTL
             setTextColor(Style.T.text); setHintTextColor(Style.T.muted)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(Style.T.soft) }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) { query = s?.toString()?.trim() ?: ""; render() }
+                override fun afterTextChanged(s: Editable?) { query = s?.toString()?.trim() ?: ""; asked = null; render() }
             })
         }
-        inbox.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        searchBox = search
+        val searchRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        searchRow.addView(search, LinearLayout.LayoutParams(0, -2, 1f))
+        searchRow.addView(text(14f, true, Style.T.accent).apply { this.text = "שאלה"; setPadding(dp(12), dp(8), dp(6), dp(8)); setOnClickListener { question() } })
+        inbox.addView(searchRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        askedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        inbox.addView(askedBox)
         stabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         stabsScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; layoutDirection = View.LAYOUT_DIRECTION_RTL; addView(stabs) }
         inbox.addView(stabsScroll)
@@ -250,14 +267,76 @@ class MainActivity : Activity() {
             setOnClickListener { showAuto() }
         }
         inner.addView(autoBtn, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        hazardBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        inner.addView(hazardBox)
         unclearBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inner.addView(unclearBox)
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inner.addView(list)
         footer = text(11f, color = Style.T.muted).apply { setPadding(0, dp(6), 0, dp(6)) }
         inner.addView(footer)
-        inbox.addView(ScrollView(this).apply { addView(inner) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        inboxScroll = ScrollView(this).apply { addView(inner) }
+        inbox.addView(inboxScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         Style.paint(inbox, resources.displayMetrics.density)
+    }
+
+    // ---------- a question ----------
+
+    private lateinit var askedBox: LinearLayout
+    private var asked: Search.Asked? = null
+    /** Every ticket ever kept, read when a question is asked. */
+    private var pool: List<Fs.Ticket> = emptyList()
+
+    private fun question() {
+        val q = query
+        if (q.length < 3) { Toast.makeText(this, "כותבים שאלה, למשל: מה פתוח על תאורה מהחודש?", Toast.LENGTH_LONG).show(); return }
+        (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.hideSoftInputFromWindow(searchBox.windowToken, 0)
+        askedBox.visibility = View.VISIBLE; askedBox.removeAllViews(); askedBox.addView(text(13f, color = Style.T.muted).apply { this.text = "מחפש..." })
+        Thread {
+            val every = Fs.allTickets(this) ?: all
+            val a = Search.ask(this, q, every)
+            ui.post { if (query == q) { pool = every; asked = a; render() } }
+        }.start()
+    }
+
+    /** What was understood; a tap takes a part off. */
+    private fun showAsked(n: Int) {
+        val a = asked; askedBox.removeAllViews(); askedBox.visibility = if (a == null) View.GONE else View.VISIBLE
+        a ?: return
+        askedBox.addView(text(13f, true).apply { this.text = if (a.parts.isEmpty()) "לא הבנתי מה לחפש. אפשר לנסח אחרת." else "הבנתי (לחיצה מסירה) · $n פניות" })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (p in a.parts) row.addView(TextView(this).apply {
+            text = p.label + "  ✕"; textSize = 13f; setTextColor(Style.T.text); setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = GradientDrawable().apply { cornerRadius = dp(999).toFloat(); setColor(Style.T.soft) }
+            setOnClickListener { asked = a.copy(parts = a.parts - p); render() }
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(6) })
+        askedBox.addView(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; layoutDirection = View.LAYOUT_DIRECTION_RTL; addView(row); setPadding(0, dp(4), 0, dp(4)) })
+        if (a.simple) askedBox.addView(text(12f, color = Style.T.muted).apply { this.text = "חיפוש פשוט, בלי הבינה המלאכותית: היא לא עונה כרגע." })
+        askedBox.addView(text(12f, color = Style.T.muted).apply { this.text = "מחפש בסיכום, בהודעה האחרונה ובמחלקה, גם בארכיון." })
+    }
+
+    // ---------- several residents on one thing ----------
+
+    private lateinit var hazardBox: LinearLayout
+    private var hazards: List<Hazard.Group> = emptyList()
+    private var showMaybe = false
+
+    private fun showHazards() {
+        hazardBox.removeAllViews()
+        if (query.isNotEmpty()) return
+        fun line(s: String, strong: Boolean = true, click: () -> Unit) = hazardBox.addView(text(if (strong) 14f else 13f, strong, if (strong) Style.T.text else Style.T.muted).apply {
+            this.text = s; setPadding(dp(12), dp(8), dp(12), dp(8)); setOnClickListener { click() }
+            if (strong) background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setStroke(dp(1), Style.T.accent); setColor(Style.T.surface) }
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        for (g in hazards.filter { it.hazard.isNotEmpty() }) {
+            line("🔗 ${g.title} · ${g.tickets.size - g.fresh.size} תושבים") { HazardDialog.open(this, g.hazard, all) { refresh() } }
+            if (g.fresh.isNotEmpty()) line("אולי גם: " + g.fresh.joinToString(", ") { it.name }, false) { HazardDialog.suggest(this, g) { refresh() } }
+        }
+        for (g in hazards.filter { it.hazard.isEmpty() && it.strong }) line("${g.tickets.size} תושבים דיווחו: ${g.title}. אותו מפגע?") { HazardDialog.suggest(this, g) { refresh() } }
+        val maybe = hazards.filter { it.hazard.isEmpty() && !it.strong }
+        if (maybe.isEmpty()) return
+        line((if (showMaybe) "▾" else "◂") + " אולי קשורות (${maybe.size})", false) { showMaybe = !showMaybe; showHazards() }
+        if (showMaybe) for (g in maybe) line("${g.tickets.joinToString(", ") { it.name }}: ${g.title}", false) { HazardDialog.suggest(this, g) { refresh() } }
     }
 
     private fun checkAccess() {
@@ -296,8 +375,10 @@ class MainActivity : Activity() {
         Fs.flush(this)
         val t = Fs.tickets(this)
         val pend = Fs.pending(this)
+        val hz = if (t != null) try { Hazard.groups(this, t) } catch (_: Exception) { emptyList() } else hazards
         ui.post {
             if (t != null) all = t
+            hazards = hz
             val waiting = all.count { (it.status == "new" || it.status == "work") && !it.archived }
             big1.text = "$waiting אנשים מחכים"
             big2.text = "${all.count { it.status != "closed" && !it.archived }} פניות פתוחות"
@@ -315,14 +396,18 @@ class MainActivity : Activity() {
         try { Filter.process(app) } catch (_: Exception) {}
         try { Tasks.flush(app) } catch (_: Exception) {}
         if (t == null) return
+        try { Who.fillOnce(app, t) } catch (_: Exception) {}
         try { Enricher.sweepOnce(app, t) } catch (_: Exception) {}
         try { Enricher.step(app, t) } catch (_: Exception) {}
         try { SheetSync.maybe(app) } catch (_: Exception) {}
+        MailBoxes.bg(app)
         try { if (Fs.isUsers(app)) UserSheet.sync(app) } catch (_: Exception) {}
         try { if (Filter.familySweep(app, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
         try { if (Enricher.sweepFriendly(app, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
         try { CallRecs.scan(app) } catch (_: Exception) {}
+        try { Later.go(app) } catch (_: Exception) {}
         try { if (Archive.step(app, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
+        try { if (Hazard.learn(app, t)) ui.post { refresh() } } catch (_: Exception) {}
         try { DeptRemind.check(app, t) } catch (_: Exception) {}
     }
 
@@ -331,6 +416,7 @@ class MainActivity : Activity() {
 
     /** The tickets of the chosen status, after the search. A search also finds closed and archived tickets. */
     private fun shown(): List<Fs.Ticket> {
+        asked?.let { a -> val now = all.associateBy { it.id }; return Search.find(pool.map { now[it.id] ?: it }, a.parts) }
         val q = query
         val qd = q.filter { it.isDigit() }
         return all.filter { if (q.isEmpty()) it.status == status && !it.archived else true }
@@ -385,10 +471,11 @@ class MainActivity : Activity() {
         stabsScroll?.post { chosen?.let { it.requestRectangleOnScreen(android.graphics.Rect(-dp(8), 0, it.width + dp(8), it.height), true) } }
         list.removeAllViews()
         val items = shown()
+        showAsked(items.size); showHazards()
         if (items.isEmpty()) list.addView(text(14f, color = Style.T.muted).apply {
             this.text = if (query.isNotEmpty()) "לא נמצאו פניות" else "אין כאן פניות כרגע"; gravity = Gravity.CENTER; setPadding(0, dp(30), 0, dp(30))
         }, LinearLayout.LayoutParams(-1, -2))
-        for (t in items) list.addView(ticketCard(t), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        for (t in if (asked != null) items.take(200) else items) list.addView(ticketCard(t), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
 
     private fun ago(h: Long) = when { h < 1 -> "עכשיו"; h < 24 -> "לפני $h שע'"; else -> "לפני ${h / 24} ימים" }
@@ -428,7 +515,10 @@ class MainActivity : Activity() {
         })
         val meta = (listOf(ago(t.hours())) + (if (t.prev.isNotEmpty()) listOf("↩ הייתה פנייה קודמת") else emptyList()) +
             (if (t.calls > 0) listOf("📞 ${t.calls}") else emptyList()) +
-            (if (t.stale) listOf("שבוע בלי תזוזה") else emptyList())).joinToString(" · ")
+            (if (t.hazard.isNotEmpty()) listOf("🔗 מפגע משותף") else emptyList()) +
+            (if (t.stale) listOf("שבוע בלי תזוזה") else emptyList()) +
+            (if (t.solved && t.status != "closed") listOf("✔ נראה שהסתיים") else emptyList()) +
+            (if (Auto.last(this, t.id)?.to?.optString("status") == t.status) listOf("🔁 עברה לבד") else emptyList())).joinToString(" · ")
         r3.addView(text(11f, color = Style.T.muted).apply { this.text = "  $meta"; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
         body.addView(r3)
         card.addView(body, LinearLayout.LayoutParams(0, -2, 1f))
@@ -445,12 +535,12 @@ class MainActivity : Activity() {
 
     /** The card's one button. WhatsApp and the dialer open with nothing sent; a mail opens from the ticket. */
     private fun openSource(t: Fs.Ticket, src: String) {
-        val phone = t.phone.ifBlank { Wa.phoneOf(this, t.name) }
+        val phone = Wa.phoneFor(this, t)
         when (src) {
             "call" -> if (phone.isNotBlank()) startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + phone.filter { it.isDigit() || it == '+' })))
                       else Toast.makeText(this, "אין מספר טלפון לפנייה הזאת", Toast.LENGTH_SHORT).show()
             "mail" -> startActivity(Intent(this, TicketActivity::class.java).putExtra("id", t.id).putExtra("action", "mail"))
-            else -> Wa.open(this, phone, "", business = !t.source.contains("וואטסאפ") || t.source.contains("עסקי"))
+            else -> Wa.open(this, phone, "", business = t.business, name = t.name)
         }
     }
 
@@ -1081,39 +1171,64 @@ class MainActivity : Activity() {
 
     // ---------- the "לא ברור" list ----------
 
+    /** The button in the header: the list shows at once, whatever was open or searched before. */
+    private fun openUnclear() {
+        val items = Filter.unclear(this)
+        if (items.isEmpty()) { Toast.makeText(this, "אין כרגע הודעות ב\"לא ברור\"", Toast.LENGTH_SHORT).show(); return }
+        if (searchBox.text.isNotEmpty()) searchBox.setText("")
+        status = "new"; src = ""
+        // nothing unclear: what there is stands folded, so it opens
+        if (items.none { it.state == "unclear" }) { if (items.any { it.state == "later" }) showLater = true else showRejected = true }
+        render(); showUnclear(items, Filter.waitingCount(this))
+        inboxScroll.post { inboxScroll.smoothScrollTo(0, unclearBox.top) }
+    }
+
     private fun showUnclear(items: List<Filter.Pending>, waitingN: Int) {
+        unclearItems = items; unclearWait = waitingN
         unclearBox.removeAllViews()
-        val rejected = items.count { it.state == "rejected" }; val open = items.size - rejected
-        unclearBtn.text = "לא ברור · $open" + (if (rejected > 0) " (ועוד $rejected נפסלו)" else "")
-        if (status != "new") return
+        val open = items.filter { it.state == "unclear" }; val later = items.filter { it.state == "later" }; val rejected = items.filter { it.state == "rejected" }
+        unclearBtn.text = "לא ברור · ${open.size}"
+        if (status != "new" || query.isNotEmpty()) return
         if (waitingN > 0) unclearBox.addView(text(12f, color = Style.T.muted).apply {
-            this.text = "$waitingN שיחות מחכות ${Filter.quietMin(this@MainActivity)} דקות שקט לפני שנבדק אם זו פנייה"
-            setPadding(0, 0, 0, dp(6))
+            this.text = "$waitingN שיחות חדשות בבדיקה: האם זו פנייה"; setPadding(0, 0, 0, dp(6))
         })
-        if (items.isEmpty()) return
-        if (open > 0) unclearBox.addView(text(15f, true).apply { this.text = "לא ברור אם זו פנייה ($open)"; setPadding(0, dp(4), 0, dp(4)) })
-        for ((i, p) in items.withIndex()) {
-            if (i == open) unclearBox.addView(text(13.5f, true, Style.T.muted).apply { this.text = "נפסלו: לא נמצאה בהן בקשה ($rejected). נמחקות אחרי יומיים."; setPadding(0, dp(8), 0, dp(4)) })
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Style.T.soft) }
-                if (p.state == "rejected") alpha = 0.75f
-            }
-            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(text(14f, true).apply { this.text = (if (p.state == "rejected") "נפסלה · " else "") + p.sender })
-            col.addView(text(13f).apply { this.text = p.msgs.joinToString(" · ") { it.first }; maxLines = 2 })
-            if (p.why.isNotEmpty()) col.addView(text(11f, color = Style.T.warn).apply { this.text = p.why; maxLines = 2 })
-            row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(Button(this).apply {
-                this.text = "✓"; setOnClickListener { unclearBox.removeView(row); Thread { try { Filter.accept(applicationContext, p.sender) } catch (_: Exception) {}; ui.post { refresh() } }.start() }
-            }, LinearLayout.LayoutParams(dp(52), dp(44)))
-            row.addView(Button(this).apply {
-                this.text = "✗"; setOnClickListener { unclearBox.removeView(row); Thread { try { Filter.dismiss(applicationContext, p.sender) } catch (_: Exception) {}; ui.post { refresh() } }.start() }
-            }, LinearLayout.LayoutParams(dp(52), dp(44)))
-            unclearBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        if (open.isNotEmpty()) unclearBox.addView(text(15f, true).apply { this.text = "לא ברור אם זו פנייה (${open.size})"; setPadding(0, dp(4), 0, dp(4)) })
+        for (p in open) unclearBox.addView(unclearRow(p), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        fun fold(title: String, on: Boolean, list: List<Filter.Pending>, flip: () -> Unit) {
+            if (list.isEmpty()) return
+            unclearBox.addView(text(13.5f, true, Style.T.muted).apply {
+                this.text = (if (on) "▾ " else "◂ ") + title; setPadding(0, dp(8), 0, dp(8))
+                setOnClickListener { flip(); showUnclear(unclearItems, unclearWait) }
+            })
+            if (on) for (p in list) unclearBox.addView(unclearRow(p), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
+        fold("${later.size} מחכות לבדיקה שנייה, כי הבינה המלאכותית לא ענתה", showLater, later) { showLater = !showLater }
+        fold("נפסלו: ${rejected.size}. לא נמצאה בהן בקשה, נמחקות אחרי יומיים", showRejected, rejected) { showRejected = !showRejected }
         Style.paint(unclearBox, resources.displayMetrics.density)
+    }
+
+    private fun unclearRow(p: Filter.Pending): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Style.T.soft) }
+            if (p.state == "rejected") alpha = 0.75f
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(text(14f, true).apply { this.text = p.sender })
+        col.addView(text(13f).apply { this.text = p.msgs.joinToString(" · ") { it.first }; maxLines = 2 })
+        if (p.why.isNotEmpty()) col.addView(text(11f, color = Style.T.warn).apply { this.text = p.why; maxLines = 2 })
+        // a voice message without its words, whose recording is still on the phone
+        p.msgs.map { Later.idOf(p.sender, it.first, it.third.ifBlank { p.pkg }, it.second) }.firstOrNull { Later.has(this, it) }?.let { id ->
+            col.addView(text(12.5f, true, Style.T.accent).apply { this.text = "↻ לנסות שוב לתמלל"; setPadding(0, dp(4), 0, dp(4))
+                setOnClickListener { Later.retry(applicationContext, id); this.text = "מנסה עכשיו..." } }) }
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        fun mark(label: String, f: () -> Unit) = row.addView(Button(this).apply {
+            this.text = label; setOnClickListener { unclearBox.removeView(row); Thread { try { f() } catch (_: Exception) {}; ui.post { refresh() } }.start() }
+        }, LinearLayout.LayoutParams(dp(52), dp(44)))
+        mark("✓") { Filter.accept(applicationContext, p.sender) }
+        mark("✗") { Filter.dismiss(applicationContext, p.sender) }
+        return row
     }
 
     // ---------- settings ----------
@@ -1185,8 +1300,7 @@ class MainActivity : Activity() {
         inner.addView(small("מייל אחרון: " + MailLog.last(this).ifBlank { "עוד לא הגיע מייל מאז ההתקנה" }))
         inner.addView(small("אפליקציות ששלחו התראות לאחרונה: " + MailLog.seenApps(this).ifBlank { "עוד אין" }))
         inner.addView(small("התראות אחרונות מאפליקציות המייל: " + MailLog.rawLines(this).ifBlank { "לא הגיעה אף התראה מאאוטלוק או מג'ימייל. כנראה ההתראות של אאוטלוק כבויות, או שאאוטלוק בפרופיל עבודה שחוסם אפליקציות אחרות." }))
-        inner.addView(small("אאוטלוק: כל מייל שמגיע בהתראה נקלט, בלי קשר לכתובת. ג'ימייל: לפי התיבה שהגדרת."))
-        inner.addView(small("ג'ימייל נקרא ישירות כשהחלון לגיליון מחובר (\"מחובר\"). אם החיבור נופל, התיבה עוברת לבד לקריאה מההתראות ומהמסך (\"דרך התראות\"), בלי שצריך לעשות כלום. אאוטלוק נקרא מההתראות ומהמסך."))
+        inner.addView(small("ג'ימייל של הגיליון נקרא רק דרך הגיליון, גם מיילים שאתה שולח. תיבות פרטיות שחיברת בסיסמה נקראות ישירות. תיבות אחרות, וגם אאוטלוק שלא חובר, נקראות מההתראות ומהמסך."))
         val boxes = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun drawBoxes() {
             boxes.removeAllViews()
@@ -1197,28 +1311,33 @@ class MainActivity : Activity() {
                 val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 c.addView(text(14f).apply { this.text = Boxes.title(b) })
                 c.addView(text(12f, color = Style.T.muted).apply { this.text = Boxes.sub(b) })
-                val live = SheetSync.gmailLive(this, b)
-                c.addView(text(12f, true, if (live) Style.T.ok else Style.T.muted).apply { this.text = Boxes.status(this@MainActivity, b) })
+                val (live, state) = MailBoxes.state(this, b)
+                c.addView(text(12f, true, if (live) Style.T.ok else Style.T.warn).apply { this.text = state })
                 r.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
                 r.addView(btn("תווית") { Boxes.relabel(this, i) { drawBoxes() } })
-                r.addView(btn("הסרה") { Profile.setBoxes(this, Profile.boxes(this).filterIndexed { j, _ -> j != i }); drawBoxes() })
+                if (MailBoxes.direct(b) && !live) r.addView(btn("חיבור שוב") { Boxes.again(this, b) { drawBoxes() } })
+                r.addView(btn(if (MailBoxes.direct(b)) "ניתוק" else "הסרה") { Boxes.remove(this, b) { drawBoxes() } })
                 boxes.addView(r)
             }
-            if (list.any { it.type == "gmail" } && SheetSync.on(this) && list.none { SheetSync.gmailLive(this, it) } && SheetSync.gmailError(this).isNotBlank())
-                boxes.addView(small("החיבור הישיר לג'ימייל לא עובד כרגע, ולכן המיילים נקראים מההתראות."))
+            if (list.any { it.type == "gmail" } && SheetSync.on(this) && list.none { SheetSync.bySheet(this, it) } && SheetSync.gmailError(this).isNotBlank())
+                boxes.addView(small("הגיליון עוד לא קרא את ג'ימייל, ולכן המיילים נקראים בינתיים מההתראות. הסיבה: " + SheetSync.gmailError(this)))
             Style.paint(boxes, resources.displayMetrics.density)
         }
         redrawBoxes = { drawBoxes() }
         drawBoxes()
         inner.addView(boxes)
         inner.addView(btn("חיבור ג'ימייל מהטלפון") { Boxes.chooseGmail(this) })
-        inner.addView(btn("+ תיבה אחרת (בהקלדה)") { addBox { drawBoxes() } })
+        inner.addView(btn("+ תיבה אחרת") { Boxes.add(this) { drawBoxes() } })
+        val msId = edit("אאוטלוק פרטי בחיבור ישיר (רשות): מזהה אפליקציה שמקבלים ממיקרוסופט", Ms.client(this), InputType.TYPE_CLASS_TEXT)
+        inner.addView(msId)
+        inner.addView(btn("שמירת המזהה") { Ms.setClient(this, msId.text.toString())
+            Toast.makeText(this, if (Ms.ready(this)) "נשמר. עכשיו אפשר לבחור \"אאוטלוק פרטי\" ב\"תיבה אחרת\"." else "זה לא נראה כמו מזהה של מיקרוסופט", Toast.LENGTH_LONG).show() })
 
         inner.addView(h("זמן המתנה לוואטסאפ"))
-        inner.addView(small("כמה דקות לחכות אחרי ההודעה האחרונה של אדם חדש לפני שבודקים אם זו פנייה, כדי שכל ההודעות שלו ייכנסו יחד. מייל נבדק מיד, בלי המתנה."))
-        val qm = edit("דקות", Filter.quietMin(this).toString(), InputType.TYPE_CLASS_NUMBER)
+        inner.addView(small("כמה שניות לחכות אחרי ההודעה האחרונה של אדם חדש לפני שבודקים אם זו פנייה, כדי שכל ההודעות שלו ייכנסו יחד. בדיקה שנייה, רק למה שלא נראתה בו בקשה, נעשית אחרי דקה שלמה של שקט. מייל נבדק מיד, בלי המתנה."))
+        val qm = edit("שניות", Filter.quietSec(this).toString(), InputType.TYPE_CLASS_NUMBER)
         inner.addView(qm)
-        inner.addView(btn("שמירה") { Filter.setQuietMin(this, qm.text.toString().toIntOrNull() ?: 3); saved() })
+        inner.addView(btn("שמירה") { Filter.setQuietSec(this, qm.text.toString().toIntOrNull() ?: 20); saved() })
 
         inner.addView(h("מה קרה להודעות האחרונות בוואטסאפ"))
         val waLines = WaLog.lines(this)
@@ -1226,10 +1345,22 @@ class MainActivity : Activity() {
         inner.addView(waBox)
         if (waLines.size > 5) inner.addView(btn("להציג את כל ${waLines.size} האחרונות") { waBox.text = waLines.joinToString("\n") })
 
+        val readLines = WaLog.lines(this, "read")
+        inner.addView(h("צ'אטים ומיילים שנקראו מהמסך"))
+        inner.addView(small((if (ScreenReader.on(this)) "" else "קריאת הצ'אט כבויה עכשיו, ולכן התשובות שלך לא נקלטות.\n") + (if (readLines.isEmpty()) "עוד לא נקרא צ'אט או מייל מאז העדכון." else readLines.take(12).joinToString("\n"))))
+
         inner.addView(h("בדיקת צ'אט פתוח"))
-        inner.addView(small("כשזה פעיל, ופותחים צ'אט של אדם שאין לו פנייה פתוחה, האפליקציה בודקת את ההודעות שהוא כתב ב-24 השעות האחרונות. אם נראית בקשה, היא מחכה ב\"לא ברור\" ולא נפתחת לבד. לא נבדקים: קבוצות, משפחה וחברים, המנהל, והודעות שלך. חשוב לדעת: גם שיחות פרטיות של מי שלא ברשימת המשפחה יישלחו לבינה המלאכותית, אחרי הסתרת פרטים מזהים. עם מפתח חינמי של Gemini, גוגל רשאית להשתמש בתוכן לשיפור המוצרים שלה."))
+        inner.addView(small("כשזה פעיל, ופותחים צ'אט של אדם שאין לו פנייה פתוחה, האפליקציה בודקת את ההודעות שהוא כתב ב-24 השעות האחרונות. אם נראית בקשה, היא מחכה ב\"לא ברור\" ולא נפתחת לבד. לא נבדקים: קבוצות, משפחה וחברים, המנהל, והודעות שלך. חשוב לדעת: גם שיחות פרטיות של מי שלא ברשימת המשפחה יישלחו לבינה המלאכותית, אחרי הסתרת פרטים מזהים. לכן הבדיקה הזאת פועלת רק עם מפתח Gemini בתשלום, שבו גוגל לא משתמשת בתוכן לשיפור המוצרים שלה." + (if (Ai.paidKey(this).isBlank()) " כרגע אין מפתח בתשלום, ולכן היא לא פועלת." else "")))
         inner.addView(Switch(this).apply { text = "לבדוק גם צ'אטים פתוחים"; isChecked = Filter.openChat(this@MainActivity); setPadding(0, dp(6), 0, 0)
             setOnCheckedChangeListener { _, on -> Filter.setOpenChat(this@MainActivity, on) } })
+
+        inner.addView(h("סיכום הבוקר"))
+        inner.addView(small("התראה אחת ביום: כמה פניות חדשות, תקועות ומחכות לתושב, ומה קבוע להיום. לחיצה פותחת את הפירוט. בלי שימוש במכסה של Gemini. הטלפון יכול לאחר בכמה דקות."))
+        val mh = edit("שעה", Morning.hour(this).toString(), InputType.TYPE_CLASS_NUMBER)
+        val mo = Switch(this).apply { text = "לשלוח סיכום כל בוקר"; isChecked = Morning.on(this@MainActivity); setPadding(0, dp(6), 0, 0) }
+        inner.addView(mo); inner.addView(mh)
+        inner.addView(btn("שמירת הסיכום") { Morning.set(this, mo.isChecked, mh.text.toString().toIntOrNull() ?: 9); saved() })
+        inner.addView(btn("להציג סיכום עכשיו") { Morning.open(this) })
 
         inner.addView(h("פנייה שנסגרה"))
         inner.addView(small("אם התושב כותב שוב בתוך מספר הימים הזה על אותו נושא, הפנייה נפתחת מחדש. נושא אחר, או אחרי הזמן הזה, פותח פנייה חדשה עם קישור לקודמת."))
@@ -1265,7 +1396,7 @@ class MainActivity : Activity() {
         val xm = edit("דגם GPT (ברירת מחדל: gpt-4o-mini)", if (Ai.gptKey(this).isBlank()) "" else Ai.gptModel(this))
         val pk = edit(if (Ai.paidKey(this).isBlank()) "מפתח Gemini בתשלום (לא חובה)" else "יש מפתח Gemini בתשלום שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         inner.addView(gk); inner.addView(pk)
-        inner.addView(small("בלי מפתח בתשלום האפליקציה עובדת עם החינמי. עם מפתח בתשלום היא משתמשת בו קודם, ואם נגמרה היתרה היא חוזרת לבד לחינמי. את המפתח בתשלום צריך ליצור בפרויקט נפרד בגוגל, אחרת כשנגמרת היתרה גם החינמי נעצר."))
+        inner.addView(small("האפליקציה עובדת עם המפתח החינמי: הדגם החדש בודק ראשון, והדגם השני בודק שוב את מה שלא נראתה בו בקשה. מפתח בתשלום נכנס רק כשבדיקת סינון לא קיבלה תשובה מהחינמי. בלי מפתח חינמי הוא עושה הכול. את המפתח בתשלום צריך ליצור בפרויקט נפרד בגוגל, אחרת כשנגמרת היתרה גם החינמי נעצר."))
         if (Ai.paidKey(this).isNotBlank()) {
             inner.addView(small("כמה פעמים ביום מותר לשאול את הדגם החזק במפתח בתשלום:"))
             val cap = edit("100", Ai.strongCap(this).toString(), InputType.TYPE_CLASS_NUMBER)
@@ -1286,6 +1417,9 @@ class MainActivity : Activity() {
             Thread { val r = Ai.test(this); ui.post { keyStatus.text = r } }.start()
         })
         inner.addView(keyStatus)
+        inner.addView(text(14f, true).apply { this.text = "בקשות ל-Gemini מאז האיפוס האחרון"; setPadding(0, dp(8), 0, 0) })
+        inner.addView(small("המכסה החינמית מתאפסת כל יום בסביבות 10:00. כשהמכסה של מנוע אחד נגמרת עובדים עם השני, וכשגם היא נגמרת ההודעות מחכות לאיפוס.\n" + Ai.usage(this)))
+        if (Ai.lastFail(this).isNotBlank()) inner.addView(small("הפעם האחרונה שלא התקבלה תשובה: " + Ai.lastFail(this)))
         val modes = listOf("gemini" to "רק Gemini", "claude" to "רק Claude", "gpt" to "רק GPT", "split" to "חלוקה לפי עבודה")
         val jobsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun drawJobs() {
@@ -1405,21 +1539,6 @@ class MainActivity : Activity() {
     }
 
     private var redrawBoxes: () -> Unit = {}
-
-    private fun addBox(done: () -> Unit) {
-        var type = "outlook"
-        val addr = edit("כתובת המייל (עוזר להבחין בין כמה תיבות)", "", InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
-        val f = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); layoutDirection = View.LAYOUT_DIRECTION_RTL }
-        f.addView(spin(listOf("אאוטלוק", "ג'ימייל"), 0) { type = if (it == 0) "outlook" else "gmail" })
-        f.addView(addr)
-        f.addView(small("אאוטלוק נקרא מההתראות של אפליקציית המייל בטלפון ומהמסך, ולכן ההתראות שלה צריכות להיות פעילות."))
-        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("תיבת מייל").setView(f)
-            .setPositiveButton("המשך") { _, _ ->
-                val a = addr.text.toString().trim()
-                Boxes.askLabel(this, "", a) { label -> Profile.setBoxes(this, Profile.boxes(this) + Profile.Box("", type, a, label)); done() }
-            }.setNegativeButton("ביטול", null).show()
-        Style.paint(f, resources.displayMetrics.density)
-    }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)

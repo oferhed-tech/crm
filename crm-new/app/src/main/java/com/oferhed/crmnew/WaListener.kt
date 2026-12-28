@@ -17,6 +17,8 @@ class WaListener : NotificationListenerService() {
         /** Work mail apps other than Gmail: Outlook (any build), Samsung Email, Microsoft's other mail apps. */
         fun workMail(p: String) = p == Profile.OUTLOOK || p.contains("outlook", true) || p.startsWith("com.samsung.android.email") ||
             p.startsWith("com.microsoft.") && p.contains("mail", true)
+        /** Apps of mailboxes that can be connected directly: their notification says that a mail came, and is not read. */
+        private val SIGNS = setOf("com.yahoo.mobile.client.android.mail", "com.samsung.android.email.provider", "com.google.android.gm.lite")
         val DIALERS = setOf("com.samsung.android.dialer", "com.google.android.dialer", "com.android.dialer",
             "com.android.server.telecom", "com.android.phone", "com.samsung.android.incallui")
         private val MISSED = Regex("שלא נענ|לא נענ|missed call", RegexOption.IGNORE_CASE)
@@ -25,6 +27,30 @@ class WaListener : NotificationListenerService() {
 
         /** Invisible direction marks that WhatsApp puts around names and numbers. */
         private val MARKS = Regex("[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+        /**
+         * A group: WhatsApp's own mark on the notification, or a title that ends with the name of the one who wrote
+         * ("group: person") while that person has another name. A ":" in a name alone means nothing.
+         */
+        fun isGroup(n: Notification, style: NotificationCompat.MessagingStyle?): Boolean {
+            if (style?.isGroupConversation == true || n.extras?.getBoolean("android.isGroupConversation") == true) return true
+            if (android.os.Build.VERSION.SDK_INT >= 26 && n.shortcutId?.endsWith("@g.us") == true) return true
+            val title = clean(n.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty())
+            val by = clean(style?.messages?.lastOrNull()?.person?.name?.toString().orEmpty())
+            return by.isNotEmpty() && by != title && title.endsWith(": $by")
+        }
+        /** The notification's own link to the chat, for someone without a number. In memory only, the last ones. */
+        private val links = object : LinkedHashMap<String, android.app.PendingIntent>() {
+            override fun removeEldestEntry(e: MutableMap.MutableEntry<String, android.app.PendingIntent>?) = size > 60 }
+        fun openChat(c: android.content.Context, name: String): Boolean {
+            val pi = synchronized(links) { links[clean(name)] } ?: return false
+            return try {
+                if (android.os.Build.VERSION.SDK_INT >= 34) pi.send(c, 0, null, null, null, null, android.app.ActivityOptions.makeBasic()
+                    .setPendingIntentBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED).toBundle())
+                else pi.send()
+                true
+            } catch (_: Exception) { synchronized(links) { links.remove(clean(name)) }; false }
+        }
+
         fun clean(s: String) = MARKS.replace(s, "").trim()
 
         private val APP_TITLES = setOf("WhatsApp", "WhatsApp Business", "וואטסאפ", "וואטסאפ עסקי")
@@ -44,19 +70,25 @@ class WaListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         val app = applicationContext
+        Clock.listener = true
         Hourly.arm(app)
         Thread { Fs.flush(app); try { Filter.process(app) } catch (_: Exception) {}; try { Tasks.flush(app) } catch (_: Exception) {} }.start()
     }
+
+    override fun onListenerDisconnected() { Clock.listener = false; super.onListenerDisconnected() }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         try {
             // keeps the sheet (and Gmail read directly) in sync even when the app is closed
             SheetSync.bg(applicationContext)
+            MailBoxes.bg(applicationContext)
             CallRecs.scan(applicationContext)
+            Later.go(applicationContext)
             Thread { try { Journal.process(applicationContext) } catch (_: Exception) {} }.start()
             val n = sbn.notification ?: return
             MailLog.seen(applicationContext, sbn.packageName)
             if (sbn.packageName in DIALERS) { call(sbn, n); return }
+            if (sbn.packageName in SIGNS || sbn.packageName in MAIL || workMail(sbn.packageName)) MailBoxes.bg(applicationContext, soon = true)
             if (sbn.packageName in MAIL || workMail(sbn.packageName)) {
                 val ex0 = n.extras
                 MailLog.raw(applicationContext, (if (sbn.packageName == Profile.GMAIL) "ג'ימייל" else "אאוטלוק") +
@@ -79,13 +111,19 @@ class WaListener : NotificationListenerService() {
                 ex.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false)) return
 
             val messages = mutableListOf<Pair<String, Long>>()
+            val mine = mutableListOf<Pair<String, Long>>()
             val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n)
+            // a group is not read at all: nothing of it is saved, checked or sent
+            if (isGroup(n, style)) { WaLog.note(applicationContext, title.substringBefore(": "), "קבוצה, לא נקלטה"); return }
             style?.messages
                 ?.forEach { msg ->
                     val text = clean(msg.text?.toString().orEmpty())
-                    if (text.isNotEmpty()) messages.add(text to msg.timestamp)
+                    // an answer of the user himself, sent from the notification: known only when the other messages do name their writer
+                    val own = if (msg.person == null) style.messages.any { it.person?.name?.toString()?.let { x -> clean(x) == title } == true }
+                        else msg.person?.name?.toString()?.let { x -> x.isNotBlank() && x == style.user.name?.toString() && clean(x) != title } == true
+                    if (text.isNotEmpty()) (if (own) mine else messages).add(text to msg.timestamp)
                 }
-            if (messages.isEmpty()) {
+            if (messages.isEmpty() && mine.isEmpty()) {
                 val text = (ex.getCharSequence(Notification.EXTRA_BIG_TEXT)
                     ?: ex.getCharSequence(Notification.EXTRA_TEXT))?.toString()?.let { clean(it) }.orEmpty()
                 if (text.isNotEmpty()) messages.add(text to sbn.postTime)
@@ -93,8 +131,10 @@ class WaListener : NotificationListenerService() {
             val pkg = sbn.packageName
             val app = applicationContext
             // the sender's number, when WhatsApp passes it (a "tel:" address on the message's person)
-            val hint = style?.messages?.lastOrNull()?.person?.let { p -> listOfNotNull(p.uri, p.key).firstOrNull { it.startsWith("tel:") }?.removePrefix("tel:") } ?: ""
-            val group = style?.isGroupConversation == true
+            val hint = style?.messages?.lastOrNull()?.person?.let { p -> listOfNotNull(p.uri, p.key).firstOrNull { it.startsWith("tel:") }?.removePrefix("tel:") }
+                ?: n.shortcutId?.takeIf { it.endsWith("@s.whatsapp.net") }?.substringBefore("@")?.let { "+$it" } ?: ""
+            val chat = Who.chatId(n.shortcutId)
+            n.contentIntent?.let { synchronized(links) { links[title] = it } }
             Thread {
                 for ((text, at) in messages) {
                     // a chat message comes as a messaging-style notification; the word checks are
@@ -104,15 +144,17 @@ class WaListener : NotificationListenerService() {
                     if (Profile.isManager(app, title)) { Tasks.fromManager(app, text, "wa", title, at); lastSeen = title; continue }
                     // family and friends: nothing of theirs is read, written out or sent anywhere
                     if (Filter.isFamily(app, title) || (hint.isNotEmpty() && Filter.isFamily(app, hint))) { WaLog.note(app, title, "ברשימת משפחה וחברים, לא נקלטה"); continue }
-                    // a voice message is saved at once; then the recording is found and written out. Not in a group.
-                    if (!group && VoiceNotes.handle(app, title, text, pkg, at, { Filter.incoming(app, title, text, pkg, at, hint, hold = true) }) { words ->
+                    // a voice message is saved at once; then the recording is found and written out.
+                    if (VoiceNotes.handle(app, title, text, pkg, at, { Filter.incoming(app, title, text, pkg, at, hint, hold = true, chat = chat) }) { words ->
                             Filter.voiceDone(app, title, text, pkg, at, words)
                             try { Filter.process(app) } catch (_: Exception) {}
                         }) { lastSeen = title; continue }
-                    Filter.incoming(app, title, text, pkg, at, hint, group)
+                    Filter.incoming(app, title, text, pkg, at, hint, chat = chat)
                     lastSeen = title
                 }
                 try { Filter.process(app) } catch (_: Exception) {}
+                if (mine.isNotEmpty() && !Filter.isFamily(app, title)) Fs.openTicketOf(app, title, hint)?.let { t ->
+                    Said.save(app, t, mine.map { Fs.Shared(Profile.myLabel(app), it.first, it.second) }, "וואטסאפ מההתראה", mail = false) }
             }.start()
         } catch (_: Exception) {
         }
@@ -131,7 +173,9 @@ class WaListener : NotificationListenerService() {
         val box = if (gmail) Profile.boxFor(app, sbn.packageName, account) else null
         if (box == null && gmail) { MailLog.note(app, "$appName מ-$title: דילגתי, התיבה לא מוגדרת באפליקציה"); return }
         // Gmail read directly: the notice only says a mail came, the script brings it in full
-        if (box != null && SheetSync.gmailLive(app, box)) { SheetSync.bg(app, soon = true); MailLog.note(app, "$appName מ-$title: ייקלט ישירות דרך הגיליון"); return }
+        if (box != null && MailBoxes.direct(box)) { MailLog.note(app, "$appName מ-$title: ייקלט ישירות מהתיבה"); return }
+        if (box != null && SheetSync.bySheet(app, box)) { SheetSync.mailCame(app); MailLog.note(app, "$appName מ-$title: ייקלט ישירות דרך הגיליון"); return }
+        if (!gmail && !MailBoxes.outlookOnScreen(app)) { MailLog.note(app, "$appName מ-$title: ייקלט ישירות מהתיבה"); return }
         val at = sbn.postTime
 
         // several mails in one notification ("3 new emails"): each line is one mail, taken on its own
@@ -163,6 +207,8 @@ class WaListener : NotificationListenerService() {
             mailsDone[key] = now
         }
         Thread {
+            // two Outlook boxes on the phone, and one of them is connected: its mails come from there
+            if (pkg == Profile.OUTLOOK && Profile.boxes(app).any { it.mode == "ms" }) { MailBoxes.read(app); if (MailBoxes.knows(app, sender, text)) return@Thread }
             if (Filter.isFamily(app, sender)) { MailLog.note(app, "$appName מ-$sender: משפחה וחברים, לא נקלט"); return@Thread }
             // the manager by who sent it, never by the mailbox it came to (a mail to the manager's box is a request like any other)
             if (Profile.isManager(app, sender)) { Tasks.fromManager(app, text, "mail", sender, at); MailLog.note(app, "$appName מ-$sender: נכנס למשימות מנהל"); return@Thread }

@@ -1,11 +1,9 @@
 package com.oferhed.crmnew
 
-import android.content.Context
 import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -17,27 +15,7 @@ import org.robolectric.annotation.Config
 /** The way of a message from the notification to a ticket, on made-up names and words, without the internet. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
-class FlowTest {
-    private lateinit var c: Context
-    private val wa = "com.whatsapp.w4b"
-    private val now get() = System.currentTimeMillis()
-
-    @Before fun start() {
-        FakeNet.install(); FakeNet.reset()
-        c = RuntimeEnvironment.getApplication()
-        c.getSharedPreferences("crmnew", 0).edit().clear().putString("uid", "u").putString("refresh", "r").commit()
-        // the objects live as long as the test run: nothing of the last test stays
-        for ((n, v) in listOf("list" to null, "index" to null, "modeCache" to null)) Fs::class.java.getDeclaredField(n).apply { isAccessible = true }.set(Fs, v)
-        (Fs::class.java.getDeclaredField("dirty").apply { isAccessible = true }.get(Fs) as MutableMap<*, *>).clear()
-        (Ai::class.java.getDeclaredField("resting").apply { isAccessible = true }.get(Ai) as MutableMap<*, *>).clear()
-        for (p in listOf("crmnew_filter", "crmnew_ai", "crmnew_archive", "crmnew_tasks", "crmnew_dept", "crmnew_sheet", "crmnew_walog")) c.getSharedPreferences(p, 0).edit().clear().commit()
-        Filter.setQuietMin(c, 0)
-        Ai.setGeminiKey(c, "free")
-    }
-
-    private fun write(who: String, text: String, at: Long = now) { Filter.incoming(c, who, text, wa, at); Filter.process(c) }
-    private fun s(o: JSONObject, k: String) = o.optJSONObject(k)?.optString("stringValue") ?: ""
-
+class FlowTest : Base() {
     @Test fun aRequestBecomesATicket() {
         write("דנה בדיקה", "יש בור בכביש ליד הבית")
         assertEquals(listOf("דנה בדיקה"), FakeNet.tickets().map { s(it, "name") })
@@ -49,8 +27,8 @@ class FlowTest {
         write("דנה בדיקה", "דיברתי איתך אתמול")
         assertEquals("rejected", Filter.unclear(c).single().state)
         assertTrue(FakeNet.tickets().isEmpty())
-        // the light model rejected it, so the strong one was asked too
-        assertEquals(2, FakeNet.asked.map { it.second }.distinct().size)
+        // the newer engine rejected it, so the other one was asked too
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite"), FakeNet.asked.map { it.second })
         write("דנה בדיקה", "דחוף לי תשובה")
         assertEquals(1, FakeNet.tickets().size); assertEquals(2, FakeNet.messages().count { s(it, "sender") == "דנה בדיקה" })
     }
@@ -75,24 +53,86 @@ class FlowTest {
         FakeNet.firestoreDown = false
         write("דנה בדיקה", "מתי יתקנו?")
         // the wait after a failure is still on; it is over in five minutes
-        val f = c.getSharedPreferences("crmnew_filter", 0); val all = JSONObject(f.getString("pending", "{}")!!)
-        all.keys().forEach { all.getJSONObject(it).remove("retryAt") }; f.edit().putString("pending", all.toString()).commit()
-        Filter.process(c)
+        noWait(); Filter.process(c)
         assertEquals(1, FakeNet.tickets().size); assertEquals(2, FakeNet.messages().count { s(it, "source") == "וואטסאפ עסקי" })
     }
 
-    @Test fun busyAiEndsInUnclearAfterThreeTries() {
+    @Test fun busyAiWaitsAndEndsInUnclear() {
         FakeNet.gemini = { _, _, _ -> 503 to "" }
         write("דנה בדיקה", "יש בור בכביש")
-        repeat(2) {
-            val f = c.getSharedPreferences("crmnew_filter", 0); val all = JSONObject(f.getString("pending", "{}")!!)
-            all.keys().forEach { all.getJSONObject(it).remove("retryAt") }; f.edit().putString("pending", all.toString()).commit()
-            Filter.process(c)
-        }
+        repeat(3) { assertEquals("later", Filter.unclear(c).single().state); noWait(); Filter.process(c) }
+        assertEquals("later", Filter.unclear(c).single().state)
+        noWait(); Filter.process(c)
         assertEquals("unclear", Filter.unclear(c).single().state)
         Filter.accept(c, "דנה בדיקה")
         assertEquals(1, FakeNet.tickets().size); assertTrue(Filter.unclear(c).isEmpty())
         assertEquals("a ticket the user approved is never archived by the app", 1, Archive.restored(c).size)
+    }
+
+    @Test fun aRequestTheFirstEngineMissedIsFoundByTheSecond() {
+        FakeNet.gemini = { _, m, _ -> 200 to if (m.contains("3.1")) "request" else "noise" }
+        write("דנה בדיקה", "דיברתי איתך אתמול")
+        assertEquals(1, FakeNet.tickets().size)
+        FakeNet.gemini = { _, m, _ -> 200 to if (m.contains("3.1")) "unclear" else "noise" }
+        write("אבי בדיקה", "דיברתי איתך אתמול")
+        assertEquals("unclear", Filter.unclear(c).single().state)
+    }
+
+    @Test fun theFirstAnswerIsKeptWhileTheSecondEngineIsBusy() {
+        FakeNet.gemini = { _, m, _ -> if (m.contains("3.1")) 503 to "" else 200 to "noise" }
+        write("דנה בדיקה", "דיברתי איתך אתמול")
+        assertEquals("later", Filter.unclear(c).single().state); assertTrue(FakeNet.tickets().isEmpty())
+        FakeNet.asked.clear(); FakeNet.gemini = { _, _, _ -> 200 to "noise" }
+        noWait(); Filter.process(c)
+        assertEquals(listOf("gemini-3.1-flash-lite"), FakeNet.asked.map { it.second })
+        assertEquals("rejected", Filter.unclear(c).single().state)
+    }
+
+    @Test fun theSecondLookWaitsForAQuietMinute() {
+        Filter.setQuietSec(c, 1); FakeNet.gemini = { _, _, _ -> 200 to "noise" }
+        Filter.incoming(c, "דנה בדיקה", "דיברתי איתך אתמול", wa, now); Thread.sleep(1100); Filter.process(c)
+        assertEquals(1, FakeNet.asked.size); assertEquals(1, Filter.waitingCount(c)); assertTrue(Filter.unclear(c).isEmpty())
+        Filter.process(c); assertEquals(1, FakeNet.asked.size)
+    }
+
+    @Test fun aFinishedDailyQuotaIsRememberedUntilTheReset() {
+        FakeNet.gemini = { _, m, _ -> if (m.contains("3.5")) 429 to "GenerateRequestsPerDayPerProjectPerModel" else 200 to "request" }
+        write("דנה בדיקה", "יש בור בכביש"); write("אבי בדיקה", "יש בור בכביש")
+        assertEquals(1, FakeNet.asked.count { it.second.contains("3.5") }); assertEquals(2, FakeNet.tickets().size)
+        assertFalse(Ai.outOfQuota(c)); assertTrue(Ai.keyLine(c), Ai.keyLine(c).contains("3.5"))
+        val n = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Jerusalem")).apply { timeInMillis = Ai.nextReset(1767000000000L) }
+        assertEquals(10, n.get(java.util.Calendar.HOUR_OF_DAY)); assertTrue(Ai.usage(c), Ai.usage(c).contains("סינון, בדיקה ראשונה: 3"))
+    }
+
+    @Test fun aMailIsCheckedTwiceLikeWhatsApp() {
+        FakeNet.gemini = { _, _, _ -> 200 to "noise" }
+        Filter.incoming(c, "דנה בדיקה", "מייל: עדכון שבועי על מה שקורה", Profile.OUTLOOK, now); Filter.process(c)
+        assertEquals(2, FakeNet.asked.size); assertEquals("rejected", Filter.unclear(c).single().state)
+    }
+
+    @Test fun groupsAreKnownByTheirMark() {
+        val me = androidx.core.app.Person.Builder().setName("אני").build()
+        fun note(title: String, by: String, group: Boolean): Boolean {
+            val s = androidx.core.app.NotificationCompat.MessagingStyle(me).setGroupConversation(group)
+                .addMessage("יש בור", now, androidx.core.app.Person.Builder().setName(by).build())
+            if (group) s.setConversationTitle(title)
+            val n = androidx.core.app.NotificationCompat.Builder(c, "x").setSmallIcon(android.R.drawable.ic_menu_call).setContentTitle(title).setStyle(s).build()
+            n.extras.putCharSequence(android.app.Notification.EXTRA_TITLE, title)
+            return WaListener.isGroup(n, androidx.core.app.NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n))
+        }
+        assertTrue(note("קבוצה בדיקה", "דנה בדיקה", true)); assertTrue(note("קבוצה בדיקה: +972 50-000-0000", "+972 50-000-0000", false))
+        assertFalse(note("+972 50-000-0000", "+972 50-000-0000", false)); assertFalse(note("דנה: גינון", "דנה: גינון", false)); assertFalse(note("דנה בדיקה", "דנה", false))
+    }
+
+    @Test fun movingFromVersion58() {
+        val o = JSONObject()
+        fun put(k: String, group: Boolean, why: String) = o.put(k, JSONObject().put("sender", k).put("pkg", wa).put("state", "unclear").put("expire", now + 86_400_000L).put("group", group).put("why", why)
+            .put("msgs", JSONArray().put(JSONObject().put("t", "דיברתי איתך אתמול").put("at", now).put("pkg", wa))))
+        put("קבוצה: אבי", true, "x"); put("דנה בדיקה", false, "לא נראתה בקשה, אבל הבדיקה השנייה לא הצליחה כרגע"); put("גיל בדיקה", false, "לא ברור")
+        c.getSharedPreferences("crmnew_filter", 0).edit().putString("pending", o.toString()).commit()
+        FakeNet.gemini = { _, _, _ -> 200 to "noise" }
+        Filter.process(c)
+        assertEquals(mapOf("גיל בדיקה" to "unclear", "דנה בדיקה" to "rejected"), Filter.unclear(c).associate { it.sender to it.state })
     }
 
     @Test fun aClosedArchivedTicketComesBack() {
@@ -105,23 +145,29 @@ class FlowTest {
         assertEquals("new", t.status); assertFalse(t.archived)
     }
 
-    @Test fun thePaidKeyGoesFirstAndFallsBack() {
+    @Test fun thePaidKeyStepsInOnlyWhenTheFreeOneIsSilent() {
         Ai.setPaidKey(c, "paid")
         write("אבי בדיקה", "יש בור בכביש")
-        assertEquals("paid", FakeNet.asked.first().first); assertFalse(Ai.paidPaused(c))
-        FakeNet.asked.clear(); FakeNet.gemini = { k, _, _ -> if (k == "paid") 402 to "" else 200 to "request" }
+        assertEquals(listOf("free"), FakeNet.asked.map { it.first })
+        FakeNet.asked.clear(); FakeNet.gemini = { k, _, _ -> if (k == "free") 503 to "" else 200 to "request" }
         write("דנה בדיקה", "יש בור בכביש")
-        assertEquals(listOf("paid", "free"), FakeNet.asked.map { it.first }); assertTrue(Ai.paidPaused(c))
-        assertEquals(2, FakeNet.tickets().size)
-        FakeNet.asked.clear(); write("גיל בדיקה", "יש בור בכביש")
-        assertTrue(FakeNet.asked.all { it.first == "free" })
-        assertTrue(Ai.keyLine(c), Ai.keyLine(c).contains("402"))
+        assertEquals(listOf("free", "free", "paid"), FakeNet.asked.map { it.first }); assertEquals(2, FakeNet.tickets().size)
+        // no balance: it rests, and the message waits instead of being lost
+        FakeNet.asked.clear(); FakeNet.gemini = { k, _, _ -> if (k == "paid") 402 to "" else 503 to "" }
+        write("גיל בדיקה", "יש בור בכביש")
+        assertTrue(Ai.paidPaused(c)); assertTrue(Ai.keyLine(c), Ai.keyLine(c).contains("402")); assertEquals("later", Filter.unclear(c).single().state)
+        // without a free key the paid one does everything
+        Ai.setGeminiKey(c, ""); Ai.setPaidKey(c, "paid2"); FakeNet.asked.clear(); FakeNet.gemini = { _, _, _ -> 200 to "request" }
+        write("רון בדיקה", "יש בור בכביש")
+        assertEquals("paid2", FakeNet.asked.first().first)
     }
 
     @Test fun anOpenChatIsReadOnlyWhenTurnedOnAndNeverOpensATicket() {
         Filter.fromScreen(c, "דנה בדיקה", listOf("יש בור בכביש" to now), wa); Filter.process(c)
-        assertTrue(FakeNet.asked.isEmpty())
         Filter.setOpenChat(c, true)
+        Filter.fromScreen(c, "דנה בדיקה", listOf("יש בור בכביש" to now), wa); Filter.process(c)
+        assertTrue("never on the free key", FakeNet.asked.isEmpty())
+        Ai.setPaidKey(c, "paid")
         Filter.fromScreen(c, "דנה בדיקה", listOf("יש בור בכביש" to now, "ישן" to now - 2 * 86_400_000L), wa); Filter.process(c)
         assertEquals(listOf("יש בור בכביש"), Filter.unclear(c).single().msgs.map { it.first }); assertTrue(FakeNet.tickets().isEmpty())
         FakeNet.gemini = { _, _, _ -> 200 to "noise" }

@@ -97,9 +97,10 @@ object Dialogs {
                         Thread {
                             val snap = Undo.take(a, t.id)
                             val ok = Fs.updateTicket(a, t.id, mapOf("div" to opts[i].first, "dep" to opts[i].second, "divManual" to true))
+                            val what = t.summary.takeIf { it.isNotBlank() && it != "-" } ?: t.lastText
                             // the correction teaches the AI where such a request belongs
-                            if (ok && (opts[i].first != t.div || opts[i].second != t.dep)) Ai.learn(a, "dept", t.summary.takeIf { it.isNotBlank() && it != "-" } ?: t.lastText, t.name, names[i])
-                            ui.post { if (ok) { Undo.offer(a, "המחלקה שונתה", snap) { done() }; done() } else Toast.makeText(a, "לא נשמר", Toast.LENGTH_SHORT).show() }
+                            if (ok && (opts[i].first != t.div || opts[i].second != t.dep)) Ai.learn(a, "dept", what, t.name, names[i])
+                            ui.post { if (ok) { Undo.offer(a, "המחלקה שונתה", snap, { Ai.unlearn(a, "dept", what, t.name) }) { done() }; done() } else Toast.makeText(a, "לא נשמר", Toast.LENGTH_SHORT).show() }
                         }.start()
                     }.setNegativeButton("ביטול", null).show()
             }
@@ -201,7 +202,7 @@ object Dialogs {
         AlertDialog.Builder(a, Style.dialogTheme()).setTitle("טיוטת תשובה")
             .setView(form)
             .setPositiveButton("פתח בוואטסאפ") { _, _ ->
-                Wa.open(a, phone, text.text.toString(), business = t.source.contains("עסקי") || t.source.isEmpty())
+                Wa.open(a, phone, text.text.toString(), business = t.business, name = t.name)
                 if (t.status == "new") Thread {
                     Fs.updateTicket(a, t.id, mapOf("status" to "work", "note" to "עברה ל\"בטיפול\" כשפתחת תשובה ב-${hhmm()}"))
                     ui.post { done() }

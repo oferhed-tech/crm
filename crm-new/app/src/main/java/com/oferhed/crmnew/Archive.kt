@@ -118,8 +118,11 @@ object Archive {
 
     /** The same person: same phone (last 9 digits) or same name. */
     fun samePerson(a: Fs.Ticket, b: Fs.Ticket): Boolean {
-        val pa = a.phone.filter { it.isDigit() }.takeLast(9); val pb = b.phone.filter { it.isDigit() }.takeLast(9)
-        if (pa.length == 9 && pa == pb) return true
+        fun nums(t: Fs.Ticket) = (listOf(t.phone, Who.numberIn(t.name)) + t.aliases.map { Who.numberIn(it) }).map { Who.nine(it) }.filter { it.isNotEmpty() }.toSet()
+        val pa = nums(a); val pb = nums(b)
+        if (pa.any { it in pb }) return true
+        // the same name, but two different numbers: two people
+        if (pa.isNotEmpty() && pb.isNotEmpty()) return false
         val na = WaListener.clean(a.name); val nb = WaListener.clean(b.name)
         return na.isNotEmpty() && (na == nb || b.aliases.any { WaListener.clean(it) == na } || a.aliases.any { WaListener.clean(it) == nb })
     }

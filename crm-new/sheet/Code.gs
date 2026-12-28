@@ -13,9 +13,9 @@
  * Every few minutes the app writes its tickets and manager tasks here, and takes the rows of
  * "בקשות שינוי" that were not handled yet. Nothing here can send a message to anyone.
  *
- * Gmail directly: when the app asks, new mails in the Primary inbox since the last check are
- * handed to the app in full (sender, subject, text), so it does not depend on the phone's
- * notifications. Nothing is changed in Gmail.
+ * Gmail directly: when the app asks, new mails in the Primary inbox, and mails you sent, since the
+ * time the app names are handed to it in full (sender, subject, text), so it does not depend on the
+ * phone's notifications and nothing is lost when a sync breaks. Nothing is changed in Gmail.
  *
  * The same Web app address, opened in a computer's browser with ?k=<connection code>, is the
  * tickets screen for the computer: the same tabs and statuses as the phone. A change made there
@@ -69,7 +69,7 @@ function doPost(e) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var changes = takeRequests_(ss);
     var g = { me: '', mails: [], error: '' };
-    if (body.gmail) { try { g = newMails_(); } catch (ge) { g.error = String(ge).slice(0, 200); } }
+    if (body.gmail) { try { g = body.mailSince ? mailsSince_(Number(body.mailSince), body.mailSeen || []) : newMails_(); } catch (ge) { g.error = String(ge).slice(0, 200); } }
     if (body.tickets) write_(ss, 'פניות', TABS.tickets, body.tickets.map(function (t) {
       return [t.id, t.name, t.status, t.div, t.dep, t.urgent, t.summary, t.last, t.updated, t.phone, t.srcs, t.count];
     }));
@@ -79,7 +79,7 @@ function doPost(e) {
     }));
     var gt = '', gr = { done: [], left: 0 };
     if (body.gt) { try { gr = gtSync_(body.gt, body.gtGone || []); } catch (te) { gt = String(te).slice(0, 200); } }
-    return out_({ ok: true, changes: changes, mails: g.mails, gmail: g.me, gmailError: g.error, gtasksError: gt, gtVersion: 2, gtDone: gr.done, gtLeft: gr.left });
+    return out_({ ok: true, changes: changes, mails: g.mails, gmail: g.me, gmailError: g.error, mailMore: g.more === true, mailVersion: 2, gtasksError: gt, gtVersion: 2, gtDone: gr.done, gtLeft: gr.left });
   } catch (err) {
     return out_({ ok: false, error: String(err) });
   } finally {
@@ -294,7 +294,50 @@ function text_(part) {
   return out;
 }
 
-/** New mails in the Primary inbox since the last check, and the account they come from.
+var MAIL_PAGE = 30; // mails in one answer; the app asks again at once when there are more
+
+/** Everything that came to the Primary inbox or was sent since [since] (ms), the oldest first. The app keeps the
+ *  mark and moves it only after it saved a mail, so what did not reach it is handed over again. */
+function mailsSince_(since, seen) {
+  var me = (Gmail.Users.getProfile('me').emailAddress || '').toLowerCase();
+  var after = Math.floor(since / 1000) - 120; // two minutes of overlap
+  var ids = [], sent = {};
+  [['in:inbox category:primary', false], ['in:sent', true]].forEach(function (q) {
+    var page = null, n = 0;
+    do {
+      var a = { maxResults: 100, q: q[0] + ' after:' + after };
+      if (page) a.pageToken = page;
+      var r = Gmail.Users.Messages.list('me', a);
+      (r.messages || []).forEach(function (x) {
+        if (q[1]) sent[x.id] = true;
+        if (seen.indexOf(x.id) < 0 && ids.indexOf(x.id) < 0) ids.push(x.id);
+      });
+      page = r.nextPageToken;
+    } while (page && ++n < 10);
+  });
+  // a Gmail id grows with time: the oldest ones go first
+  ids.sort(function (a, b) { return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0); });
+  var out = [];
+  ids.slice(0, MAIL_PAGE).forEach(function (id) {
+    var m;
+    try { m = Gmail.Users.Messages.get('me', id, { format: 'full' }); } catch (x) { if (/not found|404/i.test(String(x))) return; throw x; }
+    var h = {};
+    (m.payload.headers || []).forEach(function (y) { h[y.name.toLowerCase()] = y.value; });
+    var from = h['from'] || '';
+    var mail = (from.match(/<([^>]+)>/) || [null, from])[1].trim().toLowerCase();
+    var mine = sent[id] === true || mail === me;
+    var to = ((h['to'] || '') + ',' + (h['cc'] || '')).toLowerCase().match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) || [];
+    // a mail to yourself is not an answer to anyone
+    if (mine && !to.some(function (t) { return t !== me; })) to = [];
+    var name = from.replace(/<[^>]+>/, '').replace(/"/g, '').trim() || mail;
+    out.push({ id: m.id, name: name, mail: mail, to: to, mine: mine, subject: h['subject'] || '',
+      text: (text_(m.payload) || m.snippet || '').slice(0, 6000), at: Number(m.internalDate) });
+  });
+  return { me: me, mails: out, error: '', more: ids.length > MAIL_PAGE };
+}
+
+/** For an app before version 59.
+ *  New mails in the Primary inbox since the last check, and the account they come from.
  *  The first check only marks the time, so mails already seen on the phone are not brought twice.
  *  Nothing in Gmail is changed. */
 function newMails_() {

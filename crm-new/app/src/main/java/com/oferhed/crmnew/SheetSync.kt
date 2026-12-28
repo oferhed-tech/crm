@@ -12,9 +12,9 @@ import org.json.JSONObject
  * Nothing in the sheet can send a message to anyone.
  *
  * Gmail directly: when a Gmail box is listed, the same script (running as the user, read-only
- * Gmail access) hands over the new mails of the Primary inbox on every sync. While that works the
- * box shows "מחובר" and its phone notifications are skipped; when it fails or stops, the box goes
- * back to "דרך התראות" by itself and nothing is lost.
+ * Gmail access) hands over the new mails of the Primary inbox and the mails the user sent, on every sync.
+ * This is the only way for that box: its notifications are just a sign to sync. The phone says up to which mail
+ * everything was saved, and the script gives what came since, so a sync that broke in the middle loses nothing.
  */
 object SheetSync {
     private fun p(c: Context) = c.getSharedPreferences("crmnew_sheet", Context.MODE_PRIVATE)
@@ -27,54 +27,66 @@ object SheetSync {
 
     // ---------- Gmail read directly ----------
 
-    private const val LIVE = 15 * 60_000L
     fun gmailMe(c: Context) = p(c).getString("gmailMe", "") ?: ""
     fun gmailError(c: Context) = p(c).getString("gmailErr", "") ?: ""
-    private fun gmailOkAt(c: Context) = p(c).getLong("gmailOkAt", 0L)
-    private fun wantsGmail(c: Context) = Profile.boxes(c).any { it.type == "gmail" }
+    fun gmailOkAt(c: Context) = p(c).getLong("gmailOkAt", 0L)
+    private fun wantsGmail(c: Context) = Profile.boxes(c).any { it.type == "gmail" && !MailBoxes.direct(it) }
 
-    /** Is this box read directly right now? Only the account the sheet's script runs as. */
-    fun gmailLive(c: Context, b: Profile.Box): Boolean {
-        if (b.type != "gmail" || !on(c)) return false
-        if (System.currentTimeMillis() - gmailOkAt(c) > LIVE) return false
+    /** Is this the box that comes through the sheet? Only the account the script runs as, once it was read there. */
+    fun bySheet(c: Context, b: Profile.Box): Boolean {
+        if (b.type != "gmail" || MailBoxes.direct(b) || !on(c) || gmailOkAt(c) == 0L) return false
         val me = gmailMe(c)
         return me.isNotBlank() && (b.address.isBlank() || b.address.equals(me, true))
     }
 
-    /** From the background (notifications): sync when due, or soon after a Gmail notice. Never on the caller's thread. */
+    private val clock = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "sheet").apply { isDaemon = true } }
+    private val signed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** From the background: sync when due. [soon]: something waits for it (a Gmail notice); a notice right after a sync is kept and not dropped. Never on the caller's thread. */
     fun bg(c: Context, soon: Boolean = false) {
         if (!on(c)) return
-        val gap = if (soon) 20_000L else 180_000L
-        if (System.currentTimeMillis() - last < gap) return
-        last = System.currentTimeMillis()
-        val app = c.applicationContext
-        Thread { try { sync(app) } catch (_: Exception) {} }.start()
+        val app = c.applicationContext; val left = last + (if (soon) 20_000L else 180_000L) - System.currentTimeMillis()
+        if (!soon) {
+            if (left > 0) return
+            last = System.currentTimeMillis()
+            Thread { try { sync(app) } catch (_: Exception) {} }.start()
+        } else if (signed.compareAndSet(false, true)) clock.schedule({ signed.set(false); last = System.currentTimeMillis(); try { sync(app) } catch (_: Exception) {} }, left.coerceAtLeast(0), java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    /** A Gmail notification came. The mail can be a little late in the mailbox, so when nothing new was there it looks once more. */
+    fun mailCame(c: Context) {
+        val app = c.applicationContext; val before = p(app).getString("seen", ""); bg(app, soon = true)
+        clock.schedule({ if (p(app).getString("seen", "") == before) bg(app, soon = true) }, 80, java.util.concurrent.TimeUnit.SECONDS)
     }
 
     private fun seen(c: Context): MutableList<String> = (p(c).getString("seen", "") ?: "").split(',').filter { it.isNotBlank() }.toMutableList()
 
-    /** New mails the script handed over: the same path as a mail notification (family, manager, filter). */
-    private fun takeMails(c: Context, mails: JSONArray, me: String) {
-        if (mails.length() == 0) return
-        val box = Profile.boxes(c).firstOrNull { it.type == "gmail" && (it.address.isBlank() || it.address.equals(me, true)) } ?: return
-        val ids = seen(c)
-        var any = false
-        for (i in 0 until mails.length()) {
-            val m = mails.getJSONObject(i)
-            val id = m.optString("id"); if (id.isBlank() || id in ids) continue
-            ids.add(id); any = true
-            val name = WaListener.clean(m.optString("name")).ifBlank { m.optString("mail") }
-            val mail = m.optString("mail")
-            val subject = m.optString("subject").trim()
-            val text = (if (subject.isNotEmpty()) subject + "\n" else "") + m.optString("text").trim()
+    /** New mails the script handed over. The mark moves with each one, after it was saved. False: one could not be saved, and it will come again. */
+    private fun takeMails(c: Context, mails: JSONArray, me: String): Boolean {
+        val box = Profile.boxes(c).firstOrNull { it.type == "gmail" && !MailBoxes.direct(it) && (it.address.isBlank() || it.address.equals(me, true)) } ?: return true
+        val ids = seen(c); var any = false; var all = true
+        for (m in (0 until mails.length()).map { mails.getJSONObject(it) }.sortedBy { it.optLong("at") }) {
+            val id = m.optString("id"); if (id.isBlank()) continue
             val at = m.optLong("at", System.currentTimeMillis())
-            if (text.isBlank() || Filter.isFamily(c, name)) continue
-            if (Profile.isManager(c, name, mail)) { Tasks.fromManager(c, text, "mail", name, at); continue }
-            Filter.incoming(c, name, "מייל: " + text.take(3000), Profile.GMAIL, at)
-            MailLog.note(c, "ג'ימייל מ-$name: נקלט דרך הגיליון")
+            if (id !in ids) {
+                val name = WaListener.clean(m.optString("name")).ifBlank { m.optString("mail") }
+                val to = m.optJSONArray("to")?.let { a -> (0 until a.length()).map { a.optString(it).lowercase() } } ?: emptyList()
+                if (!MailBoxes.take(c, box, MailIn(id, name, m.optString("mail"), to, m.optString("subject").trim(), m.optString("text").trim(), at, m.optBoolean("mine")))) { all = false; break }
+                ids.add(id); any = true
+            }
+            p(c).edit().putString("seen", ids.takeLast(300).joinToString(",")).putLong("mailMark", maxOf(at, p(c).getLong("mailMark", 0))).commit()
         }
-        p(c).edit().putString("seen", ids.takeLast(300).joinToString(",")).apply()
-        if (any) { WaListener.lastSeen = "מייל ישיר מ-${box.address.ifBlank { "ג'ימייל" }}"; try { Filter.process(c) } catch (_: Exception) {} }
+        if (any) try { Filter.process(c) } catch (_: Exception) {}
+        return all
+    }
+
+    /** Up to when everything was saved. The first time after version 58: the last time Gmail was read there; a new user starts from now. */
+    private fun mailMark(c: Context): Long {
+        val now = System.currentTimeMillis()
+        p(c).getLong("mailMark", 0).let { if (it > 0) return it }
+        val at = if (gmailOkAt(c) > 0) maxOf(gmailOkAt(c), now - 3 * 24 * 3_600_000L) else now
+        p(c).edit().putLong("mailMark", at).commit()
+        return at
     }
 
     /** Why manager tasks could not go to Google Tasks at the last sync ("" = fine). */
@@ -99,6 +111,7 @@ object SheetSync {
     private fun failed(c: Context, why: String): Boolean {
         lastNote = "הסנכרון לגיליון לא הצליח: $why"
         p(c).edit().putString("failWhy", why).putLong("failAt", System.currentTimeMillis()).apply()
+        if (wantsGmail(c) && gmailOkAt(c) > 0) MailBoxes.failed(c, why = why)
         return false
     }
 
@@ -122,6 +135,7 @@ object SheetSync {
             val gone = goneIds(c)
             val gmail = wantsGmail(c)
             val body = JSONObject().put("code", code(c)).put("op", "sync").put("gmail", gmail)
+                .put("mailSince", mailMark(c)).put("mailSeen", JSONArray(seen(c).takeLast(60)))
                 .put("tickets", JSONArray().apply { tickets.forEach { t -> put(JSONObject()
                     .put("id", t.id).put("name", t.name).put("status", Fs.ONE[t.status] ?: t.status)
                     .put("div", t.div).put("dep", t.dep).put("urgent", if (t.urgent) "כן" else "")
@@ -141,9 +155,13 @@ object SheetSync {
             if (gmail) {
                 val me = j.optString("gmail")
                 if (me.isNotBlank()) {
-                    p(c).edit().putString("gmailMe", me).putLong("gmailOkAt", System.currentTimeMillis()).putString("gmailErr", "").apply()
-                    takeMails(c, j.optJSONArray("mails") ?: JSONArray(), me)
-                } else p(c).edit().putString("gmailErr", j.optString("gmailError").ifBlank { "הגיליון לא קרא את ג'ימייל" }.take(120)).apply()
+                    p(c).edit().putString("gmailMe", me).putString("gmailErr", "").apply()
+                    if (!takeMails(c, j.optJSONArray("mails") ?: JSONArray(), me)) MailBoxes.failed(c, why = "אין כרגע חיבור לפניות")
+                    else { p(c).edit().putLong("gmailOkAt", System.currentTimeMillis()).commit(); MailBoxes.worked(c)
+                        // more than one page of mails waits there
+                        if (j.optBoolean("mailMore")) bg(c, soon = true) }
+                } else { val why = j.optString("gmailError").ifBlank { "הגיליון לא קרא את ג'ימייל" }.take(120)
+                    p(c).edit().putString("gmailErr", why).apply(); if (gmailOkAt(c) > 0) MailBoxes.failed(c, why = why) }
             }
             val gtErr = j.optString("gtasksError")
             p(c).edit().putString("gtasksErr", gtErr).putInt("gtVer", j.optInt("gtVersion", 1)).apply()
@@ -237,6 +255,8 @@ object SheetSync {
 
     private fun yes(v: String) = v.trim() in setOf("כן", "true", "TRUE", "1", "v", "✓", "דחוף")
 
+    private fun teach(c: Context, t: Fs.Ticket, place: String) = Ai.learn(c, "dept", t.summary.takeIf { it.isNotBlank() && it != "-" } ?: t.lastText, t.name, place)
+
     private fun apply(c: Context, ch: JSONObject, tickets: List<Fs.Ticket>, tasks: List<Fs.Task>): Boolean {
         val who = ch.optString("id").trim()
         val field = ch.optString("field").trim()
@@ -261,8 +281,9 @@ object SheetSync {
                 val key = Fs.STATUSES.firstOrNull { it.first == value || it.second == value }?.first ?: Fs.ONE.entries.firstOrNull { it.value == value }?.key ?: return false
                 Fs.updateTicket(c, t.id, mapOf("status" to key, "note" to "שונה מהגיליון ל\"${Fs.ONE[key]}\""))
             }
-            "אגף" -> Fs.updateTicket(c, t.id, mapOf("div" to value, "divManual" to true))
-            "מחלקה" -> Fs.updateTicket(c, t.id, mapOf("dep" to value, "divManual" to true))
+            // a correction from the sheet teaches the AI like one made in the app
+            "אגף" -> Fs.updateTicket(c, t.id, mapOf("div" to value, "divManual" to true)).also { if (it && value != t.div) teach(c, t, value) }
+            "מחלקה" -> Fs.updateTicket(c, t.id, mapOf("dep" to value, "divManual" to true)).also { if (it && value != t.dep) teach(c, t, value) }
             "הערה" -> value.isNotEmpty() && Fs.addNote(c, t.id, value)
             "דחוף" -> Fs.updateTicket(c, t.id, mapOf("urgent" to yes(value)))
             "טלפון" -> Fs.updateTicket(c, t.id, mapOf("phone" to value))

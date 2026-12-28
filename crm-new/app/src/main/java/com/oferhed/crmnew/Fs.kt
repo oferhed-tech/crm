@@ -253,7 +253,7 @@ object Fs {
 
     /** Which app a message came from: a short kind for the ticket, a label for the message. */
     fun kindOf(pkg: String) = when (pkg) {
-        Profile.GMAIL, Profile.OUTLOOK -> "mail"
+        Profile.GMAIL, Profile.OUTLOOK, "imap" -> "mail"
         "call", "callrec" -> "call"
         "manual", "voice" -> "note"
         else -> "wa"
@@ -264,6 +264,7 @@ object Fs {
         "com.whatsapp" -> "וואטסאפ"
         Profile.GMAIL -> "ג'ימייל"
         Profile.OUTLOOK -> "אאוטלוק"
+        "imap" -> "מייל"
         "call" -> "שיחה"
         "callrec" -> "שיחה מוקלטת"
         "manual" -> "ידני"
@@ -299,13 +300,14 @@ object Fs {
     }
 
     fun item(sender: String, text: String, pkg: String, at: Long, ticket: String = "", prev: String = "", prevAbout: String = "",
-             keep: Boolean = false, phone: String = ""): JSONObject {
+             keep: Boolean = false, phone: String = "", mail: String = ""): JSONObject {
         val item = JSONObject().put("sender", sender).put("text", text).put("pkg", pkg).put("at", at)
             .put("id", sha("$pkg|$sender|$text|$at"))
         if (ticket.isNotEmpty()) item.put("ticket", ticket)
         if (prev.isNotEmpty()) item.put("prev", prev).put("prevAbout", prevAbout)
         if (keep) item.put("keep", true)
         if (phone.isNotEmpty()) item.put("phone", phone)
+        if (mail.isNotEmpty()) item.put("mail", mail)
         return item
     }
 
@@ -399,6 +401,9 @@ object Fs {
         if (note.isNotEmpty()) { ticketFields.put("note", str(note)); mask.put("note") }
         // a ticket that opens again comes back from the archive to the main list
         if (old == "closed") { ticketFields.put("archived", no()).put("autoArch", no()); mask.put("archived").put("autoArch") }
+        if (m.optString("mail").isNotEmpty()) { ticketFields.put("mail", str(m.getString("mail"))); mask.put("mail") }
+        // which of the two WhatsApp apps he writes in: the button opens the chat there, also after a mail or a call
+        if (pkg in WaListener.PACKAGES) { ticketFields.put("waPkg", str(pkg)); mask.put("waPkg") }
         if (m.optString("phone").isNotEmpty()) { ticketFields.put("phone", str(m.getString("phone"))); mask.put("phone") }
         val writes = JSONArray()
             .put(JSONObject()
@@ -418,9 +423,9 @@ object Fs {
         }
         if (r.code in 200..299) {
             if (old == "closed") Archive.reopened(c, ticketId)
-            touch(ticketId, if (m.has("ticket")) null else sender, status, m.optString("phone"), ts(at))
-            if (note.isNotEmpty() || pkg == "callrec") Journal.mark(c, ticketId)
-            if (kindOf(pkg) == "wa") Journal.extend(c, ticketId)
+            touch(ticketId, if (m.has("ticket")) null else sender, status, m.optString("phone"), ts(at), m.optString("mail"))
+            if (note.isNotEmpty() || !Words.isNoise(text) && Later.WAITS !in text) Journal.mark(c, ticketId)
+            if (kindOf(pkg) == "wa") Journal.extend(c, ticketId) else if (kindOf(pkg) == "mail") Said.keepSubject(c, text, ticketId)
         }
         if (r.code == 403) lastStatus = "Firebase עדיין סגור לטלפון הזה"
         if (r.code == 409 || (r.code == 400 && r.body.contains("FAILED_PRECONDITION"))) return 409
@@ -443,8 +448,15 @@ object Fs {
         /** "מצב עכשיו": where the ticket stands, written by the AI from the journal, or by the user (then the AI leaves it alone). */
         val now: String = "", val nowAt: Long = 0, val nowManual: Boolean = false,
         /** When it went to a department, and to whom there (for the reminder). 0 = from before this was kept. */
-        val deptAt: Long = 0, val deptId: String = "", val deptName: String = "", val deptWho: String = "", val deptPhone: String = ""
+        val deptAt: Long = 0, val deptId: String = "", val deptName: String = "", val deptWho: String = "", val deptPhone: String = "",
+        /** His mail address, and the WhatsApp app he writes in (from version 59 on). */
+        val mail: String = "", val waPkg: String = "",
+        /** When the ticket was made (0 = not known), and the shared hazard it was linked to by the user. */
+        val opened: Long = 0, val hazard: String = ""
     ) {
+        /** Opens in WhatsApp Business unless he is known to write in the regular one. */
+        val business get() = if (waPkg.isNotEmpty()) waPkg != "com.whatsapp" else !source.contains("וואטסאפ") || source.contains("עסקי") || source.contains("מהמסך")
+
         /** Hours since anything moved on this ticket. */
         fun hours(): Long = try {
             val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US); f.timeZone = TimeZone.getTimeZone("UTC")
@@ -465,7 +477,8 @@ object Fs {
         return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText").substringBefore("\n[תמלול]").substringBefore("\n[הקלטה]"), s("source"), n("count"),
             f.optJSONObject("updatedAt")?.optString("timestampValue") ?: "", normStatus(s("status")), s("div"), s("dep"),
             s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"), b("autoArch"), s("now"), n("nowAt"), b("nowManual"),
-            n("deptAt"), s("deptId"), s("deptName"), s("deptWho"), s("deptPhone"))
+            n("deptAt"), s("deptId"), s("deptName"), s("deptWho"), s("deptPhone"), s("mail"), s("waPkg"),
+            d.optString("createTime").takeIf { it.isNotEmpty() }?.let { Archive.millis(it) } ?: 0L, s("hazard"))
     }
 
     // The list is read whole once an hour. In between only the tickets this app itself changed are read again,
@@ -479,13 +492,13 @@ object Fs {
     private val changes = java.util.concurrent.atomic.AtomicLong()
 
     /** This ticket changed: it is read again the next time the list is asked for. [name]: also keeps the index of names right. */
-    private fun touch(id: String, name: String? = null, status: String? = null, phone: String? = null, updated: String = "") {
+    private fun touch(id: String, name: String? = null, status: String? = null, phone: String? = null, updated: String = "", mail: String = "") {
         dirty[id] = changes.incrementAndGet()
         val now = index ?: return
         val map = HashMap(now.second)
         val old = map.values.firstOrNull { it.id == id }
         if (old == null && (name == null || status == null)) { index = null; return }
-        val x = Idx(id, old?.name ?: name!!, status ?: old!!.status, phone?.takeIf { it.isNotEmpty() } ?: old?.phone ?: "", updated.ifEmpty { old?.updated ?: "" })
+        val x = Idx(id, old?.name ?: name!!, status ?: old!!.status, phone?.takeIf { it.isNotEmpty() } ?: old?.phone ?: "", updated.ifEmpty { old?.updated ?: "" }, mail.ifEmpty { old?.mail ?: "" }, old?.names ?: emptyList())
         for (k in map.filterValues { it.id == id }.keys) map[k] = x
         if (name != null) map[WaListener.clean(name)] = x
         // a ticket that closed may leave another open ticket of the same person behind it: then the names are read again
@@ -598,9 +611,10 @@ object Fs {
         val writes = JSONArray().put(w)
         val ok = commitWith(writes, lines.map { (kind, line) -> logWrite(id, newId(), kind, line, System.currentTimeMillis()) }, tok).code in 200..299
         if (ok) {
-            touch(id, null, to, given["phone"]?.toString())
+            touch(id, null, to, given["phone"]?.toString(), mail = given["mail"]?.toString().orEmpty())
             if (to != null && to != "closed") Archive.reopened(c, id)
-            if (lines.isNotEmpty() && mark) Journal.mark(c, id)
+            if (to == "closed") { Journal.nowDone(c, id); Auto.hideNote(c, id); Auto.forget(c, id) }
+            else if (lines.isNotEmpty() && mark) Journal.mark(c, id)
         }
         ok
     } catch (e: Exception) { false }
@@ -723,7 +737,7 @@ object Fs {
 
     // ---------- who a name belongs to ----------
 
-    data class Idx(val id: String, val name: String, val status: String, val phone: String, val updated: String = "")
+    data class Idx(val id: String, val name: String, val status: String, val phone: String, val updated: String = "", val mail: String = "", val names: List<String> = emptyList())
 
     @Volatile private var index: Pair<Long, Map<String, Idx>>? = null
     fun dropIndex() { index = null }
@@ -736,7 +750,7 @@ object Fs {
         return try {
             val tok = token(c) ?: return null
             val sel = JSONArray()
-            for (k in listOf("name", "aliases", "status", "phone", "updatedAt")) sel.put(JSONObject().put("fieldPath", k))
+            for (k in listOf("name", "aliases", "status", "phone", "updatedAt", "mail")) sel.put(JSONObject().put("fieldPath", k))
             val q = JSONObject().put("structuredQuery", JSONObject()
                 .put("from", JSONArray().put(JSONObject().put("collectionId", "tickets")))
                 .put("select", JSONObject().put("fields", sel)).put("limit", 2000))
@@ -747,7 +761,7 @@ object Fs {
             for (i in 0 until arr.length()) {
                 val d = arr.getJSONObject(i).optJSONObject("document") ?: continue
                 val t = parseTicket(d)
-                val x = Idx(t.id, t.name, t.status, t.phone, t.updated)
+                val x = Idx(t.id, t.name, t.status, t.phone, t.updated, t.mail, t.aliases)
                 // one person can have several tickets (a new matter after one was closed):
                 // the open one wins, and among equals the newest
                 fun put(k: String) {
@@ -773,16 +787,21 @@ object Fs {
 
     fun hasTicket(c: Context, sender: String) = index(c).containsKey(WaListener.clean(sender))
 
-    private fun digits(s: String) = s.filter { it.isDigit() }.let { if (it.startsWith("972")) "0" + it.drop(3) else it }
+    /** An open ticket (not closed) of this caller: by number first, then by name. */
+    fun openTicketOf(c: Context, caller: String, hint: String = ""): Idx? = Who.find(c, caller, hint).ticket?.takeIf { it.status != "closed" }
 
-    /** An open ticket (not closed) of this caller, by name, alias or saved phone number. */
-    fun openTicketOf(c: Context, caller: String): Idx? {
-        val all = index(c)
-        all[WaListener.clean(caller)]?.let { return if (it.status != "closed") it else null }
-        val d = digits(caller)
-        if (d.length < 9) return null
-        return all.values.firstOrNull { it.status != "closed" && digits(it.phone).length >= 9 && digits(it.phone).takeLast(9) == d.takeLast(9) }
-    }
+    /** The ticket of a person takes another name; the old one stays as an alias. */
+    fun rename(c: Context, id: String, name: String, old: String): Boolean = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val w = JSONObject()
+            .put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", JSONObject().put("name", str(name))))
+            .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("name")))
+            .put("currentDocument", JSONObject().put("exists", true))
+            .put("updateTransforms", JSONArray().put(JSONObject().put("fieldPath", "aliases").put("appendMissingElements", JSONObject().put("values", JSONArray().put(str(old))))))
+        val ok = commitWith(JSONArray().put(w), listOf(logWrite(id, newId(), "note", "השם בפנייה שונה: $old ← $name", System.currentTimeMillis())), tok).code in 200..299
+        if (ok) { touch(id); dropIndex() }
+        ok
+    } catch (e: Exception) { false }
 
     // ---------- Stage 2: departments ----------
 
@@ -910,7 +929,8 @@ object Fs {
 
     // ---------- Stage 3: a chat shared from WhatsApp ----------
 
-    data class Shared(val sender: String, val text: String, val at: Long)
+    /** [kind]: "dept" or "other" when neither the user nor the resident wrote it. */
+    data class Shared(val sender: String, val text: String, val at: Long, val kind: String = "")
 
     /** Names of the latest tickets, for picking who a shared chat belongs to. */
     fun ticketNames(c: Context): List<String> = tickets(c)?.map { it.name }?.distinct() ?: emptyList()
@@ -1034,7 +1054,7 @@ object Fs {
      * is new (or waiting on the resident), the ticket moves to "בטיפול" by itself.
      * Returns how many were saved, -1 on failure.
      */
-    fun saveTo(c: Context, ticketId: String, msgs: List<Shared>, source: String, kind: String = "wa", touchLast: Boolean = true): Int {
+    fun saveTo(c: Context, ticketId: String, msgs: List<Shared>, source: String, kind: String = "wa", touchLast: Boolean = true, moves: Boolean = true): Int {
         if (msgs.isEmpty()) return 0
         return try {
             val tok = token(c) ?: return -1
@@ -1043,7 +1063,7 @@ object Fs {
             for (m in list) {
                 val id = sha("screen|$ticketId|${m.sender}|${m.text}|${m.at}")
                 val f = JSONObject()
-                    .put("sender", str(m.sender)).put("text", str(m.text.take(6000))).put("source", str(source))
+                    .put("sender", str(m.sender)).put("text", str(m.text.take(6000))).put("source", str(source)).apply { if (m.kind.isNotEmpty()) put("kind", str(m.kind)) }
                     .put("ticket", str(ticketId))
                     .put("receivedAt", JSONObject().put("timestampValue", ts(m.at)))
                 writes.put(JSONObject().put("update", JSONObject().put("name", "$DB/messages/$id").put("fields", f)))
@@ -1055,7 +1075,7 @@ object Fs {
                 mask.put("lastText").put("updatedAt")
             }
             var autoLine: Pair<String, Long>? = null
-            val reply = list.filter { Profile.isMe(c, it.sender) }.maxByOrNull { it.at }
+            val reply = if (!moves) null else list.filter { Profile.isMe(c, it.sender) }.maxByOrNull { it.at }
             if (reply != null) {
                 val old = statusOf(tok, ticketId)
                 if (old == "new" || old == "res") {
@@ -1075,6 +1095,39 @@ object Fs {
                         JSONObject().put("values", JSONArray().put(str(kind)))))))
             val r = commitWith(writes, listOfNotNull(autoLine?.let { (line, at) -> logWrite(ticketId, newId(), "status", line, at) }), tok)
             if (r.code in 200..299) { touch(ticketId, null, if (autoLine != null) "work" else null); if (autoLine != null || kind == "note") Journal.mark(c, ticketId); list.size } else -1
+        } catch (e: Exception) { -1 }
+    }
+
+    /**
+     * The words of a recording take the place of its message, wherever it is: on its way from the phone, or in its ticket.
+     * 1: done. 0: there is no such message any more. -1: could not be done now.
+     */
+    fun replaceText(c: Context, msgId: String, text: String): Int {
+        val queued = synchronized(queueLock) {
+            val a = JSONArray(prefs(c).getString("queue", "[]")); var hit = false
+            for (i in 0 until a.length()) a.getJSONObject(i).let { if (it.optString("id") == msgId) { it.put("text", text); hit = true } }
+            if (hit) prefs(c).edit().putString("queue", a.toString()).commit()
+            hit
+        }
+        if (queued) { flush(c); return 1 }
+        return try {
+            val tok = token(c) ?: return -1
+            val g = http("GET", "$BASE/messages/$msgId", null, tok)
+            if (g.code == 404) return 0
+            if (g.code !in 200..299) return -1
+            val f = JSONObject(g.body).getJSONObject("fields")
+            val id = f.optJSONObject("ticket")?.optString("stringValue").orEmpty(); val old = f.optJSONObject("text")?.optString("stringValue").orEmpty()
+            val writes = JSONArray().put(JSONObject().put("update", JSONObject().put("name", "$DB/messages/$msgId").put("fields", JSONObject().put("text", str(text))))
+                .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("text"))).put("currentDocument", JSONObject().put("exists", true)))
+            val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok)
+            if (r.code !in 200..299) return -1
+            // the summary is made again, now with the words
+            ticket(c, id)?.let { t ->
+                val v = HashMap<String, Any>(); v["sumCount"] = -1
+                if (t.lastText == old.substringBefore("\n[תמלול]").substringBefore("\n[הקלטה]")) v["lastText"] = text.take(2000)
+                updateTicket(c, id, v, mark = false); if (t.status != "closed") Journal.mark(c, id)
+            }
+            1
         } catch (e: Exception) { -1 }
     }
 
@@ -1171,12 +1224,15 @@ object Fs {
         }
         val aliases = JSONArray()
         (listOf(from.name) + from.aliases).filter { it.isNotBlank() && it != into.name }.distinct().forEach { aliases.put(str(it)) }
+        // the number, the address and the WhatsApp app of the ticket that goes away are not lost
+        val keep = mapOf("phone" to (into.phone to from.phone), "mail" to (into.mail to from.mail), "waPkg" to (into.waPkg to from.waPkg))
+            .filterValues { it.first.isBlank() && it.second.isNotBlank() }.mapValues { it.value.second }
         val srcs = JSONArray(); from.srcs.forEach { srcs.put(str(it)) }
         val writes = JSONArray()
             .put(JSONObject()
                 .put("update", JSONObject().put("name", "$DB/tickets/${into.id}").put("fields", JSONObject()
-                    .put("note", str("אוחדה עם ${from.name}: אותו אדם, הכול בפנייה אחת"))))
-                .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("note")))
+                    .put("note", str("אוחדה עם ${from.name}: אותו אדם, הכול בפנייה אחת")).apply { keep.forEach { (k, v) -> put(k, str(v)) } }))
+                .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("note").apply { keep.keys.forEach { put(it) } }))
                 .put("updateTransforms", JSONArray()
                     .put(JSONObject().put("fieldPath", "aliases").put("appendMissingElements", JSONObject().put("values", aliases)))
                     .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements", JSONObject().put("values", srcs)))

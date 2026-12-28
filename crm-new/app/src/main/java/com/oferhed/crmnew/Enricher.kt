@@ -15,33 +15,48 @@ object Enricher {
     /** The conversation as the AI sees it: masked, and with "[התושב]" in place of the name the resident is saved under. */
     fun texts(c: Context, msgs: List<Fs.Line>, name: String): List<String> = msgs
         .filter { it.source != "הערה" && it.source != "שיחה" && it.source != Fs.LOG }
-        .map { (if (Profile.isMe(c, it.sender)) "אני: " else "תושב: ") + Journal.hide(CallRecs.brief(it.text), name) }
+        .map { role(c, it) + ": " + Journal.hide(CallRecs.brief(it.text), name) }
+
+    /** Who wrote it, for the AI. In a mail conversation someone from a department, or another person, can answer too. */
+    fun role(c: Context, m: Fs.Line) = when { Profile.isMe(c, m.sender) -> "אני"; m.kind == "dept" -> "איש מחלקה"; m.kind == "other" -> "אדם אחר"; else -> "תושב" }
+
+    const val WROTE = 1; const val SKIPPED = 0; const val FAILED = -1
 
     /** Call often; it does at most one ticket every 12 seconds, only with a Gemini key. */
     fun step(c: Context, tickets: List<Fs.Ticket>) {
         if (busy || !Ai.anyKey(c) || System.currentTimeMillis() - last < 12_000) return
         val now = System.currentTimeMillis()
+        // what has just come in is summed up by the journal, a minute after the last message; here is what is left
         // also tickets from before version 17, which never counted their messages (count = sumCount = 0)
         val checked = p(c).getStringSet("reqChecked", emptySet()) ?: emptySet()
         // also, once, every open ticket from before the "שיחה חברית" check
         val waiting = tickets.filter { it.status != "closed" && !it.archived && (it.count != it.sumCount || it.summary.isBlank() || (it.status == "new" && it.id !in checked)) &&
-            now - (failed[it.id] ?: 0) > 600_000 }
+            now - (failed[it.id] ?: 0) > 600_000 && !Journal.waiting(c, it.id) && Later.WAITS !in it.lastText }
         // what looks urgent goes first
         val t = waiting.firstOrNull { it.urgent || URGENT.containsMatchIn(it.lastText) } ?: waiting.firstOrNull() ?: return
-        busy = true; last = now
+        last = now
+        if (one(c, t) == FAILED) failed[t.id] = now
+    }
+
+    /** One ticket. [WROTE]: the summary, and "מצב עכשיו" with it. [SKIPPED]: nothing new that needs the AI. */
+    fun one(c: Context, t: Fs.Ticket): Int {
+        synchronized(this) { if (busy) return FAILED; busy = true }
         try {
-            val all = Fs.ticketAll(c, t.id) ?: return
+            val checked = p(c).getStringSet("reqChecked", emptySet()) ?: emptySet()
+            val all = Fs.ticketAll(c, t.id) ?: return FAILED
             val msgs = all.filter { it.source != Fs.LOG }
             // only thanks, stickers, the user's own notes or replies since the last time: nothing to ask the AI
             val fresh = (t.count - t.sumCount).toInt()
             if (t.sumCount > 0 && fresh in 1..msgs.size && t.summary.isNotBlank() && !(t.status == "new" && t.id !in checked) &&
                 msgs.takeLast(fresh).all { it.source == "הערה" || it.source == "שיחה" || Profile.isMe(c, it.sender) || Filter.isNoise(it.text) }) {
-                Fs.updateTicket(c, t.id, mapOf("sumCount" to t.count)); return
+                Fs.updateTicket(c, t.id, mapOf("sumCount" to t.count)); return SKIPPED
             }
-            val e = Ai.enrich(c, texts(c, msgs, t.name), Journal.forAi(Journal.entries(all), t.name)) ?: run { failed[t.id] = now; return }
+            val e = Ai.enrich(c, texts(c, msgs, t.name), Journal.forAi(Journal.entries(all), t.name)) ?: return FAILED
             val v = HashMap<String, Any>()
-            v["summary"] = e.summary.ifBlank { "-" }; v["urgent"] = e.urgent; v["sumCount"] = t.count; v["solved"] = e.solved
-            if (!t.manual && e.div.isNotBlank()) { v["div"] = e.div; v["dep"] = e.dep }
+            // the user's last answer already said that it is over: without new words of the resident that stays
+            val his = msgs.lastOrNull { it.source != "הערה" && it.source != "שיחה" }?.let { !Profile.isMe(c, it.sender) } ?: true
+            v["summary"] = e.summary.ifBlank { "-" }; v["urgent"] = e.urgent; v["sumCount"] = t.count; v["solved"] = e.solved || (t.solved && !his)
+            if (!t.manual && (t.status != "dept" || t.div.isEmpty()) && e.div.isNotBlank()) { v["div"] = e.div; v["dep"] = e.dep }
             // a voice message nobody wrote out may hold a request: such a ticket is never archived without the user
             if (msgs.any { Words.voiceNoWords(it.text) }) Archive.protect(c, t.id)
             Fs.updateTicket(c, t.id, v, mark = false)
@@ -54,7 +69,8 @@ object Enricher {
                 Fs.updateTicket(c, t.id, mapOf("closeReason" to "שיחה חברית"))
                 Archive.queue(c, t, "שיחה חברית, בלי בקשה")
             }
-        } catch (_: Exception) {
+            return WROTE
+        } catch (_: Exception) { return FAILED
         } finally { busy = false }
     }
 

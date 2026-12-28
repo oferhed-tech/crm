@@ -109,14 +109,11 @@ object VoiceNotes {
             try {
                 val audio = find(ctx, trees, sec, timestamp)
                 if (audio != null) {
-                    // Gemini busy: try again each minute, up to 3 times; then the message says so
-                    var words: String? = null
-                    for (round in 1..3) {
-                        words = Ai.transcribe(ctx, audio, "audio/ogg")
-                        if (!words.isNullOrBlank() || !Ai.transcribeBusy) break
-                        if (round < 3) Thread.sleep(60_000)
-                    }
-                    if (!words.isNullOrBlank()) out = "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)}): $words"
+                    val head = "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)})"
+                    val words = Ai.transcribe(ctx, audio.second, "audio/ogg")
+                    if (!words.isNullOrBlank()) out = "$head: $words"
+                    // Gemini is busy: the message goes on without its words, and they join it later
+                    else Later.add(ctx, "voice", sender, text, pkg, timestamp, audio.first, "audio/ogg", head, tried = true)
                 }
             } catch (_: Exception) {}
             done(ctx, key)
@@ -128,7 +125,7 @@ object VoiceNotes {
 
     private data class Rec(val uri: Uri, val id: String, val modified: Long, val size: Long)
 
-    private fun find(c: Context, trees: List<Uri>, sec: Int, timestamp: Long): ByteArray? {
+    private fun find(c: Context, trees: List<Uri>, sec: Int, timestamp: Long): Pair<Uri, ByteArray>? {
         val start = System.currentTimeMillis()
         val since = minOf(timestamp, start) - LOOK_BACK_MS
         val used = (p(c).getStringSet(KEY_USED, emptySet()) ?: emptySet())
@@ -146,7 +143,7 @@ object VoiceNotes {
             if (pick != null && stable(c, pick)) {
                 val bytes = c.contentResolver.openInputStream(pick.uri)?.use { it.readBytes() } ?: return null
                 remember(c, pick.id)
-                return bytes
+                return pick.uri to bytes
             }
             // the first minute: a look every few seconds; then once a minute, up to 3 minutes
             Thread.sleep(if (System.currentTimeMillis() - start < 60_000) 3_000 else 60_000)

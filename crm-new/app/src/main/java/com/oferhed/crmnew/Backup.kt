@@ -18,9 +18,10 @@ object Backup {
     /** Which settings go in the file: a file of settings, and which of its keys. */
     private val TAKE: List<Pair<String, (String) -> Boolean>> = listOf(
         "crmnew_profile" to { _ -> true },
-        "crmnew_filter" to { k -> k in setOf("family", "familyPhones", "quietMin", "quiet1", "reopenDays", "openChat") },
+        "crmnew_filter" to { k -> k in setOf("family", "familyPhones", "quietSec", "reopenDays", "openChat") },
         "crmnew_sheet" to { k -> k in setOf("url", "code") },
         "crmnew_ai" to { k -> k in setOf("rules", "mode", "transcriber", "gptModel", "strongCap") || k.startsWith("learn_") || k.startsWith("job_") },
+        "crmnew_morning" to { k -> k in setOf("on", "hour") },
         "crmnew_archive" to { k -> k == "restored" },
         "crmnew" to { k -> k == "style" })
 

@@ -29,14 +29,26 @@ object Hourly {
         } catch (_: Exception) {}
     }
 
+    /** Reading the chats was on, and the phone turned it off (an update or a battery saver can do it): told once. */
+    private fun readerOff(c: Context) {
+        val p = c.getSharedPreferences("crmnew_read", Context.MODE_PRIVATE)
+        if (!p.getBoolean("was", false) || p.getBoolean("told", false) || ScreenReader.on(c)) return
+        p.edit().putBoolean("told", true).apply()
+        Notify.show(c, "קריאת הצ'אט כבויה", "התשובות שלך בוואטסאפ ובאאוטלוק לא נקלטות. להפעיל שוב: הגדרות הטלפון, נגישות, המוקד שלי.", 5803)
+    }
+
     /** Each part stands alone: one that fails does not stop the next. */
     fun run(c: Context) {
         if (!Fs.signedIn(c)) return
         try { Fs.flush(c) } catch (_: Exception) {}
         try { Filter.process(c) } catch (_: Exception) {}
+        try { Later.go(c) } catch (_: Exception) {}
         try { Tasks.flush(c) } catch (_: Exception) {}
+        try { readerOff(c) } catch (_: Exception) {}
+        try { Morning.arm(c); Morning.check(c) } catch (_: Exception) {}
         try { DeptRemind.check(c) } catch (_: Exception) {}
         try { if (SheetSync.on(c) && System.currentTimeMillis() - SheetSync.okAt(c) > HOUR - 5 * 60_000L) SheetSync.sync(c) } catch (_: Exception) {}
+        try { MailBoxes.hourly(c) } catch (_: Exception) {}
     }
 }
 

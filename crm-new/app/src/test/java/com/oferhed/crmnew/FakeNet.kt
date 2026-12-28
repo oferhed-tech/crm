@@ -18,8 +18,14 @@ object FakeNet {
     var gemini: (String, String, String) -> Pair<Int, String> = { _, _, _ -> 200 to "request" }
     val asked = ArrayList<Triple<String, String, String>>()
     var sheet: () -> Pair<Int, String> = { 200 to "{\"ok\":true}" }
+    /** The last thing the app sent to the sheet's script. */
+    var sent = JSONObject()
+    /** Gemini's whole answer for a request, when a test needs more than a verdict. */
+    var text: (String) -> String? = { null }
+    /** Microsoft: (address, form) -> answer. */
+    var microsoft: (String, String) -> Pair<Int, String> = { _, _ -> 500 to "{}" }
 
-    fun reset() { docs.clear(); firestoreDown = false; asked.clear(); gemini = { _, _, _ -> 200 to "request" }; sheet = { 200 to "{\"ok\":true}" } }
+    fun reset() { docs.clear(); firestoreDown = false; asked.clear(); gemini = { _, _, _ -> 200 to "request" }; text = { null }; sent = JSONObject(); microsoft = { _, _ -> 500 to "{}" }; sheet = { 200 to "{\"ok\":true}" } }
     fun tickets() = docs.filterKeys { it.contains("/tickets/") }.values.map { it.getJSONObject("fields") }
     fun messages() = docs.filterKeys { it.contains("/messages/") }.values.map { it.getJSONObject("fields") }
 
@@ -30,10 +36,11 @@ object FakeNet {
             synchronized(asked) { asked.add(Triple(key, model, body)) }
             val (code, v) = gemini(key, model, body)
             val out = JSONObject().put("verdict", v).put("why", "בדיקה").put("topic", "same").put("priority", "normal")
-            return code to if (code != 200) "{\"error\":{\"message\":\"no\"}}" else JSONObject().put("candidates", JSONArray().put(JSONObject().put("content",
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", out.toString())))))).toString()
+            return code to if (code != 200) JSONObject().put("error", JSONObject().put("message", "no " + v)).toString() else JSONObject().put("candidates", JSONArray().put(JSONObject().put("content",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text(body) ?: out.toString())))))).toString()
         }
-        if (url.contains("script.google")) return sheet()
+        if (url.contains("script.google")) { sent = JSONObject(body); return sheet() }
+        if (url.contains("microsoft")) return microsoft(url, body)
         if (url.contains("securetoken") || url.contains("identitytoolkit")) return 200 to "{\"id_token\":\"t\",\"refresh_token\":\"r\",\"user_id\":\"u\",\"expires_in\":\"3600\"}"
         if (firestoreDown) throw IOException("down")
         val path = url.substringAfter("/v1/").substringBefore("?")
@@ -71,9 +78,16 @@ object FakeNet {
         for (x in all) {
             if (x.has("delete")) { docs.remove(x.getString("delete")); continue }
             val u = x.getJSONObject("update"); val name = u.getString("name")
-            val d = docs.getOrPut(name) { JSONObject().put("name", name).put("updateTime", "2026-01-01T00:00:00Z").put("fields", JSONObject()) }
+            val d = docs.getOrPut(name) { JSONObject().put("name", name).put("updateTime", "2026-01-01T00:00:00Z").put("createTime", Fs.ts(System.currentTimeMillis())).put("fields", JSONObject()) }
             val f = d.getJSONObject("fields"); val new = u.getJSONObject("fields")
             new.keys().forEach { f.put(it, new.get(it)) }
+            val tr = x.optJSONArray("updateTransforms") ?: JSONArray()
+            for (i in 0 until tr.length()) { val t = tr.getJSONObject(i); val k = t.getString("fieldPath")
+                t.optJSONObject("increment")?.let { f.put(k, JSONObject().put("integerValue", ((f.optJSONObject(k)?.optString("integerValue")?.toLongOrNull() ?: 0) + it.getString("integerValue").toLong()).toString())) }
+                t.optJSONObject("appendMissingElements")?.let { m ->
+                    val old = f.optJSONObject(k)?.optJSONObject("arrayValue")?.optJSONArray("values") ?: JSONArray(); val add = m.getJSONArray("values")
+                    for (j in 0 until add.length()) if ((0 until old.length()).none { old.get(it).toString() == add.get(j).toString() }) old.put(add.get(j))
+                    f.put(k, JSONObject().put("arrayValue", JSONObject().put("values", old))) } }
         }
         return 200 to "{}"
     }

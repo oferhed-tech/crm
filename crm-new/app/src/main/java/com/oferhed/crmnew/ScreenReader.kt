@@ -9,10 +9,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 import java.util.Calendar
 
 /**
- * Stage 4: reads only, presses nothing, scrolls nothing, sends nothing.
- * - WhatsApp: when Ofer opens the chat of someone who has a ticket, the messages on the screen
- *   (his replies too) are saved in that ticket. Groups and people without a ticket are ignored.
- * - Outlook: when he opens a mail from someone who has a ticket, the mail's words are saved there.
+ * Reads only: presses nothing, scrolls nothing, sends nothing.
+ * - WhatsApp: when the user opens the chat of someone who has an open ticket, the messages on the screen (his replies too)
+ *   are saved in that ticket. Groups and people without a ticket are ignored.
+ * - Outlook: the mails on the screen of a conversation with someone who has an open ticket, each under the one who wrote it,
+ *   and what the user writes there, once he presses Send.
  */
 class ScreenReader : AccessibilityService() {
 
@@ -32,34 +33,64 @@ class ScreenReader : AccessibilityService() {
     private val told = LinkedHashSet<String>()
     private val mailsDone = HashSet<String>()
 
-    override fun onServiceConnected() { lastNote = "הקריאה מחוברת" }
+    override fun onServiceConnected() {
+        lastNote = "הקריאה מחוברת"; Clock.reader = true
+        getSharedPreferences("crmnew_read", MODE_PRIVATE).edit().putBoolean("was", true).putBoolean("told", false).apply()
+    }
+    override fun onUnbind(i: android.content.Intent?): Boolean { Clock.reader = false; return super.onUnbind(i) }
     override fun onInterrupt() {}
 
+    private var soon = false
+    private var lookedAt = 0L
+
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) { if (e.packageName?.toString() == Profile.OUTLOOK) try { clicked(e) } catch (_: Exception) {}; return }
+        // once almost at once, so a chat that is left quickly is read too, and once more after the screen settled
+        if (!soon && System.currentTimeMillis() - lookedAt > 1000) { soon = true; ui.postDelayed({ soon = false; try { look() } catch (_: Exception) {} }, 300) }
         if (waiting) return
         waiting = true
-        // after the screen settled
         ui.postDelayed({ waiting = false; try { look() } catch (_: Exception) {} }, 2000)
     }
 
+    // ---------- has the user left the chat ----------
+
+    private var watched: Triple<String, String, String>? = null
+    private fun watch(ticket: String, name: String, pkg: String) = ui.post { val on = watched != null; watched = Triple(ticket, name, pkg); if (!on) check() }
+    /** The app gets no notice when another app opens, so while a reply waits to be read it looks every few seconds whether the chat is still there. */
+    private fun check() {
+        val (ticket, name, pkg) = watched ?: return
+        ui.postDelayed({
+            val w = watched
+            val here = try { rootInActiveWindow?.takeIf { it.packageName?.toString() == pkg }?.let { title(it, pkg) } == name } catch (_: Exception) { false }
+            when {
+                w?.first != ticket -> check()
+                here -> check()
+                else -> { watched = null; val app = applicationContext; Thread { try { Journal.left(app, ticket) } catch (_: Exception) {} }.start() }
+            }
+        }, 4000)
+    }
+
     private fun look() {
+        lookedAt = System.currentTimeMillis()
         val root = rootInActiveWindow ?: return
         when (val pkg = root.packageName?.toString()) {
             "com.whatsapp.w4b", "com.whatsapp" -> readChat(root, pkg)
-            "com.microsoft.office.outlook" -> readMail(root, "אאוטלוק מהמסך")
-            // Gmail on the screen only while it is not read directly (then the script brings the mail)
-            Profile.GMAIL -> if (Profile.boxes(this).none { SheetSync.gmailLive(this, it) }) readMail(root, "ג'ימייל מהמסך")
+            Profile.OUTLOOK -> if (MailBoxes.outlookOnScreen(this)) readMail(root, "אאוטלוק מהמסך")
+            // Gmail on the screen only for a box that nothing else reads
+            Profile.GMAIL -> if (MailBoxes.gmailOnScreen(this)) readMail(root, "ג'ימייל מהמסך")
         }
     }
 
     // ---------- WhatsApp ----------
 
+    private fun title(root: AccessibilityNodeInfo, pkg: String): String? = listOf("conversation_contact_name", "conversation_contact_name_text", "contact_name", "toolbar_title")
+        .firstNotNullOfOrNull { id ->
+            root.findAccessibilityNodeInfosByViewId("$pkg:id/$id")?.firstOrNull()?.text?.toString()
+                ?.let { WaListener.clean(it) }?.takeIf { it.isNotEmpty() }
+        }
+
     private fun readChat(root: AccessibilityNodeInfo, pkg: String) {
-        val name = listOf("conversation_contact_name", "conversation_contact_name_text", "contact_name", "toolbar_title")
-            .firstNotNullOfOrNull { id ->
-                root.findAccessibilityNodeInfosByViewId("$pkg:id/$id")?.firstOrNull()?.text?.toString()
-                    ?.let { WaListener.clean(it) }?.takeIf { it.isNotEmpty() }
-            } ?: return // not inside a chat
+        val name = title(root, pkg) ?: return // not inside a chat
         // the same titles are on other screens too (a list, a contact's page): a real chat also has a place to write
         if (!canWrite(root, pkg)) { lastNote = "מסך וואטסאפ פתוח בלי תיבת כתיבה, ולכן לא נקרא כשיחה"; return }
         if (name != chat) { chat = name; days.clear() }
@@ -79,23 +110,22 @@ class ScreenReader : AccessibilityService() {
         Thread {
             if (Filter.isFamily(app, name)) { lastNote = "$name: משפחה וחברים, לא נשמר"; return@Thread }
             // only someone with an open ticket: by the name of the chat, or by the phone number
-            val idx = Fs.openTicketOf(app, name) ?: Filter.openByPhone(app, name)
+            val idx = Fs.openTicketOf(app, name)
                 ?: run { noTicket(app, name, fresh, pkg); again(name, fresh); return@Thread }
             val person = idx.name
-            val have = Fs.ticketTexts(app, idx.id) ?: run { lastNote = "לא הצלחתי לקרוא את הפנייה של $person"; again(name, fresh); return@Thread }
-            val add = fresh.filter { Fs.flat(it.text) !in have }
-                .map { Fs.Shared(if (it.out) Profile.myLabel(app) else name, it.text, it.at) }
-            if (add.isEmpty()) { lastNote = "$person: ${fresh.size} הודעות על המסך, כולן כבר בפנייה"; return@Thread }
-            val n = Fs.saveTo(app, idx.id, add, "וואטסאפ מהמסך", "wa")
-            // what the user wrote becomes one journal line after a few quiet minutes
-            if (n > 0) Journal.sent(app, idx.id, add.filter { Profile.isMe(app, it.sender) }) else again(name, fresh)
-            lastNote = if (n > 0) "נקראו $n הודעות חדשות מהצ'אט של $person" else "קריאת הצ'אט של $person לא נשמרה"
+            val n = Said.save(app, idx, fresh.map { Fs.Shared(if (it.out) Profile.myLabel(app) else name, it.text, it.at) }, "וואטסאפ מהמסך", mail = false)
+            if (n < 0) again(name, fresh)
+            // what the user wrote is read by the AI a little after he leaves the chat, or after a quiet minute in it
+            if (n > 0 && fresh.any { it.out }) watch(idx.id, name, pkg)
+            lastNote = when { n > 0 -> "נקראו $n הודעות חדשות מהצ'אט של $person"; n == 0 -> "$person: ${fresh.size} הודעות על המסך, כולן כבר בפנייה"; else -> "קריאת הצ'אט של $person לא נשמרה" }
+            WaLog.read(app, person, if (n > 0) "צ'אט, $n הודעות חדשות נשמרו" else if (n == 0) "צ'אט, אין חדש" else "צ'אט, לא נשמר")
         }.start()
     }
 
     /** Someone without an open ticket: nothing is saved, unless the user turned on "בדיקת צ'אט פתוח". Then what he wrote in the last day waits for the filter. */
     private fun noTicket(app: Context, name: String, fresh: List<ChatRows.Msg>, pkg: String) {
         lastNote = "$name: אין לו פנייה פתוחה, לא נשמר"
+        WaLog.read(app, name, "צ'אט, אין לו פנייה פתוחה")
         if (!Filter.openChat(app)) return
         val idx = Fs.indexOrNull(app) ?: return
         // what was written before his last ticket was closed was already dealt with
@@ -145,42 +175,97 @@ class ScreenReader : AccessibilityService() {
         for (i in 0 until n.childCount) n.getChild(i)?.let { walk(it, out, count) }
     }
 
-    // ---------- Outlook ----------
+    // ---------- mail ----------
+
+    /** The open conversation, to know whose answer is written now. */
+    private var talk: Triple<Fs.Idx, String, Long>? = null
+    /** What the user is writing, in memory only, until he presses Send. */
+    private var draft: Pair<String, List<String>>? = null
+    private val SEND = Regex("^(שלח|שליחה|שלח הודעה|שליחת הודעה|send|send message|send now)$", RegexOption.IGNORE_CASE)
 
     private fun readMail(root: AccessibilityNodeInfo, from: String) {
-        val shown = ArrayList<String>(); val web = ArrayList<String>()
-        mailWalk(root, false, shown, web, intArrayOf(0))
-        if (web.isEmpty()) return // no open mail on the screen (the inbox list has no mail body)
-        val body = web.map { WaListener.clean(it) }.filter { it.isNotEmpty() }
-            .fold(ArrayList<String>()) { a, x -> if (a.lastOrNull() != x) a.add(x); a }.joinToString("\n")
-        if (body.length < 5) return
-        val key = Fs.sha(body.take(500))
-        if (key in mailsDone) return
-        val cleanShown = shown.map { WaListener.clean(it) }
+        val nodes = ArrayList<MailText.Node>()
+        mailWalk(root, false, nodes, intArrayOf(0))
         val app = applicationContext
+        keepDraft(nodes)
+        // nothing but a mail that is being written, or the list of mails
+        if (nodes.none { it.web && !it.edit }) return
+        val key = Fs.sha(nodes.filter { it.web }.joinToString("|") { it.text })
+        if (key in mailsDone) return
         Thread {
-            val names = Fs.index(app)
-            // the sender: a ticket name that stands alone (or with an address) on the mail's screen
-            val hit = names.keys.firstOrNull { c -> c.length > 1 &&
-                cleanShown.any { it == c || it.startsWith("$c <") || it.startsWith("$c ‏<") } } ?: return@Thread
-            val idx = names[hit]!!
-            val person = idx.name
-            if (Filter.isFamily(app, person)) return@Thread
-            mailsDone.add(key)
-            val have = Fs.ticketTexts(app, idx.id) ?: return@Thread
-            val text = "מייל: " + body.take(6000)
-            if (Fs.flat(text) in have) return@Thread
-            val n = Fs.saveTo(app, idx.id, listOf(Fs.Shared(hit, text, System.currentTimeMillis())), from, "mail")
-            lastNote = if (n > 0) "נקרא מייל של $person" else "קריאת המייל לא נשמרה"
+            val idx = Fs.indexOrNull(app) ?: return@Thread
+            val depts = Fs.depts(app) ?: emptyList()
+            val mails = MailText.read(nodes, System.currentTimeMillis()) { x -> Profile.isMe(app, plain(x)) || person(x, idx) != null || Said.ofDept(depts, x) }
+            if (mails.isEmpty()) return@Thread
+            val t = mailTicket(app, mails, nodes, idx)
+            if (t == null) { if (mails.any { it.from.isNotEmpty() }) WaLog.read(app, plain(mails.first { it.from.isNotEmpty() }.from), "מייל, לא נמצאה פנייה פתוחה אחת שמתאימה"); mailsDone.add(key); return@Thread }
+            if (Filter.isFamily(app, t.name)) return@Thread
+            ui.post { talk = Triple(t, from, System.currentTimeMillis()) }
+            val now = System.currentTimeMillis(); var saved = 0; var failed = false; var unknown = 0
+            for (m in mails) {
+                if (m.from.isEmpty()) { unknown++; continue }
+                val who = plain(m.from); val me = Profile.isMe(app, who)
+                val his = !me && person(m.from, idx)?.id == t.id
+                val shared = Fs.Shared(if (me) Profile.myLabel(app) else who, "מייל: " + m.body.take(6000), if (m.at > 0) m.at else now, if (me || his) "" else if (Said.ofDept(depts, who)) "dept" else "other")
+                // a mail whose time is not known is kept, but it moves nothing: it may be an old one
+                val n = Said.save(app, t, listOf(shared), from, mail = true, told = m.at > 0 && now - m.at < 48 * 3_600_000L)
+                if (n > 0) saved += n else if (n < 0) failed = true
+            }
+            if (!failed) mailsDone.add(key)
+            lastNote = if (saved > 0) "נקראו $saved מיילים בפנייה של ${t.name}" else if (failed) "קריאת המייל לא נשמרה" else "המיילים של ${t.name} כבר בפנייה"
+            WaLog.read(app, t.name, "מייל, " + (if (saved > 0) "$saved נשמרו" else if (failed) "לא נשמר" else "אין חדש") + (if (unknown > 0) ", $unknown בלי שולח ברור" else ""))
         }.start()
     }
 
-    private fun mailWalk(n: AccessibilityNodeInfo, inWeb: Boolean, shown: ArrayList<String>, web: ArrayList<String>, count: IntArray) {
-        if (count[0]++ > 600) return
+    private fun keepDraft(nodes: List<MailText.Node>) {
+        val written = nodes.filter { it.edit && !it.id.contains("search", true) && !it.id.contains("subject", true) }.maxByOrNull { it.text.length } ?: return
+        draft = written.text to nodes.filter { !it.web && it.text != written.text }.map { it.text }
+    }
+
+    private fun plain(s: String) = WaListener.clean(s).substringBefore("<").trim().ifEmpty { MailText.address(s) }
+    /** The open ticket whose name, alias or address this is. */
+    private fun person(x: String, idx: Map<String, Fs.Idx>): Fs.Idx? {
+        val a = MailText.address(x)
+        return (idx[plain(x)] ?: if (a.isEmpty()) null else idx.values.firstOrNull { it.mail.equals(a, true) })?.takeIf { it.status != "closed" }
+    }
+
+    /** The one open ticket of a conversation: by the people in it, else by a subject that is already in a ticket. More than one: none. */
+    private fun mailTicket(app: Context, mails: List<MailText.Mail>, nodes: List<MailText.Node>, idx: Map<String, Fs.Idx>): Fs.Idx? {
+        val people = mails.flatMap { listOf(it.from) + it.head }.mapNotNull { person(it, idx) }.distinctBy { it.id }
+        if (people.size == 1) return people[0]
+        val open = idx.values.filter { it.status != "closed" }.distinctBy { it.id }
+        val named = nodes.filter { !it.web }.map { Said.bySubject(app, it.text) }.filter { it.isNotEmpty() }.distinct().mapNotNull { id -> open.firstOrNull { it.id == id } }
+        return named.singleOrNull { people.isEmpty() || it.id in people.map { p -> p.id } }
+    }
+
+    /** Send was pressed in Outlook: what was written becomes the user's own answer in the ticket of that conversation. */
+    private fun clicked(e: AccessibilityEvent) {
+        val label = listOfNotNull(e.contentDescription, e.source?.contentDescription).map { it.toString() } + e.text.map { it.toString() }
+        if (label.none { SEND.matches(WaListener.clean(it)) } || !MailBoxes.outlookOnScreen(this)) return
+        // the last words may have been typed after the last look
+        try { rootInActiveWindow?.takeIf { it.packageName?.toString() == Profile.OUTLOOK }?.let { val nodes = ArrayList<MailText.Node>(); mailWalk(it, false, nodes, intArrayOf(0)); keepDraft(nodes) } } catch (_: Exception) {}
+        val (raw, shown) = draft ?: return; draft = null
+        val words = MailText.own(raw); if (words.length < 2) return
+        val open = talk?.takeIf { System.currentTimeMillis() - it.third < 30 * 60_000L }?.first; talk = null
+        val app = applicationContext
+        Thread {
+            val idx = Fs.indexOrNull(app) ?: return@Thread
+            val to = shown.mapNotNull { person(it, idx) }.distinctBy { it.id }
+            val t = to.singleOrNull() ?: (if (to.isEmpty()) open else null) ?: run { WaLog.read(app, "מייל שכתבת", "לא נמצאה פנייה פתוחה אחת שמתאימה"); return@Thread }
+            val n = Said.save(app, t, listOf(Fs.Shared(Profile.myLabel(app), "מייל: " + words.take(6000), System.currentTimeMillis())), "אאוטלוק מהמסך", mail = true)
+            WaLog.read(app, t.name, if (n > 0) "מייל ששלחת, נשמר" else if (n == 0) "מייל ששלחת, כבר בפנייה" else "מייל ששלחת, לא נשמר")
+        }.start()
+    }
+
+    private fun mailWalk(n: AccessibilityNodeInfo, inWeb: Boolean, out: ArrayList<MailText.Node>, count: IntArray) {
+        if (count[0]++ > 800) return
         val here = inWeb || n.className?.toString() == "android.webkit.WebView"
         val t = (n.text ?: n.contentDescription)?.toString().orEmpty().trim()
-        if (t.isNotEmpty() && n.isVisibleToUser) { shown.add(t); if (here && n.childCount == 0) web.add(t) }
-        for (i in 0 until n.childCount) n.getChild(i)?.let { mailWalk(it, here, shown, web, count) }
+        if (t.isNotEmpty() && n.isVisibleToUser && (!here || n.childCount == 0 || n.isEditable)) out.add(MailText.Node(n.viewIdResourceName?.substringAfter(":id/").orEmpty(), t, here, n.isEditable))
+        // inside what the user writes there is nothing more to read
+        if (!n.isEditable) for (i in 0 until n.childCount) n.getChild(i)?.let { mailWalk(it, here, out, count) }
+        else if (t.isEmpty()) { val x = ArrayList<MailText.Node>(); for (i in 0 until n.childCount) n.getChild(i)?.let { mailWalk(it, here, x, count) }
+            if (x.isNotEmpty()) out.add(MailText.Node(n.viewIdResourceName?.substringAfter(":id/").orEmpty(), x.joinToString("\n") { it.text }, here, true)) }
     }
 }
 

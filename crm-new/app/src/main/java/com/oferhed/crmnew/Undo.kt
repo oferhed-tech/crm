@@ -18,7 +18,7 @@ import org.json.JSONObject
  * (or both tickets of a merge) back exactly as it was. A WhatsApp that already went out stays sent.
  */
 object Undo {
-    class Snap(val tickets: List<Pair<String, JSONObject?>>, val msgs: List<String> = emptyList(), val msgsTo: String = "")
+    class Snap(val tickets: List<Pair<String, JSONObject?>>, val msgs: List<String> = emptyList(), val msgsTo: String = "", /** Another way to take it back, for a change of many tickets. */ val own: (() -> Boolean)? = null)
 
     private const val SHOW_MS = 7_000L
     private val ui = Handler(Looper.getMainLooper())
@@ -32,6 +32,7 @@ object Undo {
         Snap(listOf(fromId to Fs.rawTicket(a, fromId), intoId to Fs.rawTicket(a, intoId)), Fs.messageNames(a, fromId) ?: emptyList(), fromId)
 
     private fun restore(a: Activity, s: Snap): Boolean {
+        s.own?.let { return it() }
         var ok = true
         for ((id, f) in s.tickets) if (f != null) ok = Fs.putRaw(a, id, f) && ok
         if (s.msgs.isNotEmpty()) ok = Fs.moveMessages(a, s.msgs, s.msgsTo) && ok
@@ -39,8 +40,8 @@ object Undo {
     }
 
     /** Shows the bar now. */
-    fun offer(a: Activity, label: String, s: Snap, after: () -> Unit) {
-        if (s.tickets.all { it.second == null } || a.isFinishing) return
+    fun offer(a: Activity, label: String, s: Snap, undone: () -> Unit = {}, after: () -> Unit) {
+        if ((s.own == null && s.tickets.all { it.second == null }) || a.isFinishing) return
         pending = null
         val root = a.findViewById<ViewGroup>(android.R.id.content) ?: return
         root.findViewWithTag<android.view.View>("undo")?.let { root.removeView(it) }
@@ -58,9 +59,10 @@ object Undo {
                 root.removeView(bar)
                 Thread { val ok = restore(a, s)
                     // the journal keeps the lines that were written, and says that the action was taken back
-                    if (ok) s.tickets.last().first.let { id -> if (Fs.putLog(a, id, Fs.newId(), "undo", "בוטל: $label", System.currentTimeMillis())) Journal.mark(a, id) }
+                    if (ok) undone()
+                    if (ok && s.own == null) s.tickets.last().first.let { id -> if (Fs.putLog(a, id, Fs.newId(), "undo", "בוטל: $label", System.currentTimeMillis())) Journal.mark(a, id) }
                     ui.post {
-                    Toast.makeText(a, if (ok) "בוטל, הפנייה חזרה למה שהייתה" else "הביטול לא הצליח, אין חיבור", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(a, if (ok) if (s.own != null) "בוטל. פנייה שהשתנתה בינתיים לא נגעתי בה" else "בוטל, הפנייה חזרה למה שהייתה" else "הביטול לא הצליח, אין חיבור", Toast.LENGTH_SHORT).show()
                     after() } }.start()
             }
         })
@@ -74,6 +76,6 @@ object Undo {
     fun showPending(a: Activity, after: () -> Unit) {
         val p = pending ?: return
         if (System.currentTimeMillis() - p.third > 60_000) { pending = null; return }
-        ui.postDelayed({ offer(a, p.first, p.second, after) }, 400)
+        ui.postDelayed({ offer(a, p.first, p.second, after = after) }, 400)
     }
 }
