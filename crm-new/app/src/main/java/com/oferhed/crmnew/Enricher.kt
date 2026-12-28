@@ -12,9 +12,10 @@ object Enricher {
     @Volatile private var busy = false
     private val failed = HashMap<String, Long>()
 
-    fun texts(c: Context, msgs: List<Fs.Line>): List<String> = msgs
+    /** The conversation as the AI sees it: masked, and with "[התושב]" in place of the name the resident is saved under. */
+    fun texts(c: Context, msgs: List<Fs.Line>, name: String): List<String> = msgs
         .filter { it.source != "הערה" && it.source != "שיחה" && it.source != Fs.LOG }
-        .map { (if (Profile.isMe(c, it.sender)) "אני: " else "תושב: ") + Filter.mask(CallRecs.brief(it.text)) }
+        .map { (if (Profile.isMe(c, it.sender)) "אני: " else "תושב: ") + Journal.hide(CallRecs.brief(it.text), name) }
 
     /** Call often; it does at most one ticket every 12 seconds, only with a Gemini key. */
     fun step(c: Context, tickets: List<Fs.Ticket>) {
@@ -37,10 +38,12 @@ object Enricher {
                 msgs.takeLast(fresh).all { it.source == "הערה" || it.source == "שיחה" || Profile.isMe(c, it.sender) || Filter.isNoise(it.text) }) {
                 Fs.updateTicket(c, t.id, mapOf("sumCount" to t.count)); return
             }
-            val e = Ai.enrich(c, texts(c, msgs), Journal.forAi(Journal.entries(all), t.name)) ?: run { failed[t.id] = now; return }
+            val e = Ai.enrich(c, texts(c, msgs, t.name), Journal.forAi(Journal.entries(all), t.name)) ?: run { failed[t.id] = now; return }
             val v = HashMap<String, Any>()
             v["summary"] = e.summary.ifBlank { "-" }; v["urgent"] = e.urgent; v["sumCount"] = t.count; v["solved"] = e.solved
             if (!t.manual && e.div.isNotBlank()) { v["div"] = e.div; v["dep"] = e.dep }
+            // a voice message nobody wrote out may hold a request: such a ticket is never archived without the user
+            if (msgs.any { Words.voiceNoWords(it.text) }) Archive.protect(c, t.id)
             Fs.updateTicket(c, t.id, v, mark = false)
             if (e.now.isNotBlank() && Fs.setNow(c, t.id, Journal.back(e.now, t.name))) Journal.nowDone(c, t.id)
             p(c).edit().putStringSet("reqChecked", (checked + t.id).toList().takeLast(3000).toSet()).apply()
@@ -62,7 +65,7 @@ object Enricher {
     fun sweepFriendly(c: Context, tickets: List<Fs.Ticket>): Int {
         var n = 0
         for (t in tickets) {
-            if (t.archived || t.status != "new" || t.urgent || !FRIENDLY.containsMatchIn(t.summary) || t.id in Archive.restored(c)) continue
+            if (t.archived || t.status != "new" || t.urgent || !FRIENDLY.containsMatchIn(t.summary) || Words.voiceNoWords(t.lastText) || t.id in Archive.restored(c)) continue
             Fs.updateTicket(c, t.id, mapOf("closeReason" to "שיחה חברית"))
             if (Archive.queue(c, t, "שיחה חברית, בלי בקשה")) n++
         }

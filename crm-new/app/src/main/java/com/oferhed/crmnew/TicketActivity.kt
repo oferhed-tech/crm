@@ -115,6 +115,7 @@ class TicketActivity : Activity() {
                 if (m != null && tk.now.isBlank() && !tk.nowManual && tk.status != "closed" && !tk.archived && Ai.anyKey(this)) { Journal.want(this, id); wasWaiting = true }
                 showHead(tk); showMsgs(m)
                 if (intent.getStringExtra("action") == "mail") { intent.removeExtra("action"); openMail() }
+                if (intent.getStringExtra("action") == "remind") { intent.removeExtra("action"); DeptRemind.open(this, tk) { load() } }
             }
         }.start()
     }
@@ -222,7 +223,7 @@ class TicketActivity : Activity() {
         if (!Ai.anyKey(this)) { Toast.makeText(this, "צריך מפתח Gemini בהגדרות", Toast.LENGTH_LONG).show(); return }
         Toast.makeText(this, "חושב מה לעשות...", Toast.LENGTH_SHORT).show()
         Thread {
-            val steps = Ai.nextSteps(this, tk.name, tk.summary, msgs.map { it.sender + ": " + CallRecs.brief(it.text) })
+            val steps = Ai.nextSteps(this, tk.name, tk.summary, Enricher.texts(this, msgs, tk.name))
             ui.post {
                 if (steps.isEmpty()) { Toast.makeText(this, "לא הצלחתי להציע כרגע. נסה שוב עוד רגע.", Toast.LENGTH_LONG).show(); return@post }
                 AlertDialog.Builder(this, Style.dialogTheme()).setTitle("מה לעשות? לחיצה הופכת למשימה")

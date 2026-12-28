@@ -69,7 +69,7 @@ object SheetSync {
             val text = (if (subject.isNotEmpty()) subject + "\n" else "") + m.optString("text").trim()
             val at = m.optLong("at", System.currentTimeMillis())
             if (text.isBlank() || Filter.isFamily(c, name)) continue
-            if (Profile.isManager(c, name, mail)) { Tasks.fromManager(c, text, "mail", name); continue }
+            if (Profile.isManager(c, name, mail)) { Tasks.fromManager(c, text, "mail", name, at); continue }
             Filter.incoming(c, name, "מייל: " + text.take(3000), Profile.GMAIL, at)
             MailLog.note(c, "ג'ימייל מ-$name: נקלט דרך הגיליון")
         }
@@ -77,7 +77,6 @@ object SheetSync {
         if (any) { WaListener.lastSeen = "מייל ישיר מ-${box.address.ifBlank { "ג'ימייל" }}"; try { Filter.process(c) } catch (_: Exception) {} }
     }
 
-    /** Call often; it syncs at most every 3 minutes (or now when forced). */
     /** Why manager tasks could not go to Google Tasks at the last sync ("" = fine). */
     fun gtasksErr(c: Context): String = p(c).getString("gtasksErr", "") ?: ""
 
@@ -87,6 +86,7 @@ object SheetSync {
     /** Changes with every sync that worked. */
     fun syncedAt(c: Context): Long = p(c).getLong("sheetOkAt", 0)
 
+    /** Call often; it syncs at most every 3 minutes (or now when forced). */
     fun maybe(c: Context, force: Boolean = false) {
         if (!on(c)) return
         if (!force && System.currentTimeMillis() - last < 180_000) return
@@ -94,10 +94,28 @@ object SheetSync {
         sync(c)
     }
 
-    @Synchronized fun sync(c: Context): Boolean {
+    /** A sync that did not work, in words the user can act on. */
+    private class Fail(val why: String) : Exception(why)
+    private fun failed(c: Context, why: String): Boolean {
+        lastNote = "הסנכרון לגיליון לא הצליח: $why"
+        p(c).edit().putString("failWhy", why).putLong("failAt", System.currentTimeMillis()).apply()
+        return false
+    }
+
+    /** For Settings: when it last worked, and what went wrong since. */
+    fun status(c: Context): String {
+        if (!on(c)) return "אין עדיין חיבור לגיליון"
+        fun time(at: Long) = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date(at))
+        val ok = okAt(c); val why = p(c).getString("failWhy", "") ?: ""
+        return (if (ok > 0) "סונכרן בהצלחה לאחרונה: ${time(ok)}" else "עוד לא סונכרן בהצלחה") +
+            (if (why.isNotEmpty()) "\nהניסיון האחרון (${time(p(c).getLong("failAt", 0))}) לא הצליח: $why" else "")
+    }
+
+    /** [whole]: reads every ticket again first (the user pressed "סנכרון עכשיו"). */
+    @Synchronized fun sync(c: Context, whole: Boolean = false): Boolean {
         return try {
             val started = System.currentTimeMillis()
-            val tickets = Fs.tickets(c) ?: run { lastNote = "אין חיבור ל-Firebase"; return false }
+            val tickets = Fs.tickets(c, whole) ?: return failed(c, "אין כרגע חיבור לפניות ב-Firebase")
             val taskList = Fs.tasks(c); val tasks = taskList ?: emptyList()
             // Google Tasks: every task of the "משימות" tab. Not sent when one of the lists could not be read.
             val follow = Fs.followUps(c)
@@ -117,9 +135,9 @@ object SheetSync {
                 .put("gtasks", true)
             if (taskList != null && follow != null) body.put("gt", gtItems(taskList, follow)).put("gtGone", JSONArray(gone))
             val r = post(url(c), body.toString())
-            if (r == null) { lastNote = "הגיליון לא ענה"; return false }
-            val j = JSONObject(r)
-            if (!j.optBoolean("ok")) { lastNote = "הגיליון סירב: " + j.optString("error").take(80); return false }
+            val j = try { JSONObject(r) } catch (_: Exception) {
+                throw Fail(if (r.trimStart().startsWith("<")) "גוגל החזיר דף ולא תשובה מהסקריפט. בדרך כלל צריך לאשר שוב את הסקריפט, או שהכתובת של ה-Web app ישנה" else "הסקריפט ענה תשובה לא מובנת") }
+            if (!j.optBoolean("ok")) throw Fail("הסקריפט סירב: " + j.optString("error").take(80))
             if (gmail) {
                 val me = j.optString("gmail")
                 if (me.isNotBlank()) {
@@ -139,9 +157,12 @@ object SheetSync {
             for (i in 0 until changes.length()) if (apply(c, changes.getJSONObject(i), tickets, tasks)) done++
             lastNote = "סונכרן עם הגיליון" + (if (changes.length() > 0) ", בוצעו $done מתוך ${changes.length()} בקשות" else "")
             if (changes.length() > 0) { last = 0; Fs.dropIndex() }
-            p(c).edit().putLong("sheetOkAt", started).apply()
+            p(c).edit().putLong("sheetOkAt", started).remove("failWhy").remove("failAt").apply()
             true
-        } catch (e: Exception) { lastNote = "הסנכרון לא הצליח"; false }
+        } catch (e: Fail) { failed(c, e.why)
+        } catch (e: java.net.SocketTimeoutException) { failed(c, "הסקריפט לא ענה בזמן")
+        } catch (e: java.io.IOException) { failed(c, "אין כרגע חיבור לאינטרנט, או שהחיבור נקטע")
+        } catch (e: Exception) { failed(c, "תקלה באפליקציה (${e.javaClass.simpleName})") }
     }
 
     // ---------- Google Tasks (through the sheet's script) ----------
@@ -189,7 +210,7 @@ object SheetSync {
     }
 
     /** Google's script answers with a redirect to the result; follow it by hand to keep the POST body. */
-    private fun post(url: String, body: String): String? {
+    private fun post(url: String, body: String): String {
         var conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
         conn.instanceFollowRedirects = false
         conn.requestMethod = "POST"; conn.doOutput = true; conn.connectTimeout = 15_000; conn.readTimeout = 60_000
@@ -198,7 +219,7 @@ object SheetSync {
         var code = conn.responseCode
         var hops = 0
         while (code in 300..399 && hops < 5) {
-            val next = conn.getHeaderField("Location") ?: return null
+            val next = conn.getHeaderField("Location") ?: throw Fail("גוגל הפנה לכתובת לא ידועה")
             conn.disconnect()
             conn = java.net.URL(next).openConnection() as java.net.HttpURLConnection
             conn.instanceFollowRedirects = false; conn.connectTimeout = 15_000; conn.readTimeout = 60_000
@@ -206,7 +227,12 @@ object SheetSync {
         }
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
         conn.disconnect()
-        return if (code in 200..299) text else null
+        return if (code in 200..299 && text != null) text else throw Fail(when (code) {
+            401, 403 -> "גוגל לא נותן גישה לסקריפט (קוד $code). צריך לפרסם אותו עם גישה ל\"כל אחד\", או לאשר אותו שוב"
+            404 -> "הכתובת של ה-Web app לא קיימת (קוד 404). כדאי להעתיק אותה שוב מהסקריפט"
+            429 -> "גוגל מגביל כרגע את מספר הסנכרונים (קוד 429). ינסה שוב לבד"
+            else -> if (code >= 500) "תקלה זמנית אצל גוגל (קוד $code). ינסה שוב לבד" else "גוגל החזיר קוד $code"
+        })
     }
 
     private fun yes(v: String) = v.trim() in setOf("כן", "true", "TRUE", "1", "v", "✓", "דחוף")

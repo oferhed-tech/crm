@@ -27,6 +27,12 @@ jobs:
           CRM_KEYSTORE_B64: ${{ secrets.CRM_KEYSTORE_B64 }}
           CRM_KEYSTORE_PASSWORD: ${{ secrets.CRM_KEYSTORE_PASSWORD }}
         run: gradle assembleRelease --no-daemon
+      # an APK with another key can't be installed over the one on the phone, so it is never published
+      - name: Check the signature
+        run: |
+          signer=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner
+          "$signer" verify --print-certs crm-new/app/build/outputs/apk/release/app-release.apk | tee certs.txt
+          grep -q 'SHA-256 digest: bacc8ff749cad36a2d4e4cfadbf7f3221dca3797a045229305dc569e6c289d70' certs.txt
       - name: Rename
         run: cp crm-new/app/build/outputs/apk/release/app-release.apk crm-new.apk
       - name: Publish as a release

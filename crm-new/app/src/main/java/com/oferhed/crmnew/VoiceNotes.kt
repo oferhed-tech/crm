@@ -18,8 +18,8 @@ import kotlin.math.abs
  * the app looks in that folder for a new recording with the same length, Gemini writes it out,
  * and the text goes through the usual filter like any other message.
  *
- * If no recording matches, or more than one does, nothing is guessed: the notification goes
- * in exactly as before, without the words.
+ * The message itself is saved at once. If no recording matches, or more than one does, nothing is guessed:
+ * it stays without its words, and waits for the user in "לא ברור" (or in the person's open ticket).
  */
 object VoiceNotes {
     private const val PREFS = "crmnew_voice"
@@ -90,10 +90,10 @@ object VoiceNotes {
 
     /**
      * Called for every new WhatsApp message. Returns true when this is a voice message that the app
-     * handles itself: it finds the recording, writes it out, and passes the words on (or the plain
-     * notification text when no recording fits).
+     * handles itself: it finds the recording, writes it out, and passes the words on ("" when there are none).
+     * [first] runs before that, on the caller's thread: the message is saved at once, without its words.
      */
-    fun handle(c: Context, sender: String, text: String, pkg: String, timestamp: Long, then: (String) -> Unit): Boolean {
+    fun handle(c: Context, sender: String, text: String, pkg: String, timestamp: Long, first: () -> Unit, then: (String) -> Unit): Boolean {
         val sec = seconds(text) ?: return false
         val ctx = c.applicationContext
         val trees = trees(ctx)
@@ -103,22 +103,20 @@ object VoiceNotes {
         // handled is not looked for again, and no copy without the words goes in
         if (key in (p(ctx).getStringSet(KEY_DONE, emptySet()) ?: emptySet())) return true
         if (!pending.add(key)) return true
+        first()
         worker.execute {
-            var out = text
+            var out = ""
             try {
                 val audio = find(ctx, trees, sec, timestamp)
                 if (audio != null) {
                     // Gemini busy: try again each minute, up to 3 times; then the message says so
                     var words: String? = null
-                    var busy = false
                     for (round in 1..3) {
                         words = Ai.transcribe(ctx, audio, "audio/ogg")
-                        busy = Ai.transcribeBusy
-                        if (!words.isNullOrBlank() || !busy) break
+                        if (!words.isNullOrBlank() || !Ai.transcribeBusy) break
                         if (round < 3) Thread.sleep(60_000)
                     }
                     if (!words.isNullOrBlank()) out = "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)}): $words"
-                    else if (busy) out = "$text\n(לא תומללה: ג'מיני עמוס כרגע. אפשר להאזין להודעה בוואטסאפ)"
                 }
             } catch (_: Exception) {}
             done(ctx, key)

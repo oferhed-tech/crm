@@ -6,12 +6,22 @@ import org.json.JSONObject
 
 /**
  * Gemini, on the user's own key. Everything sent is masked first (ID numbers, phones, mails,
- * addresses) and the resident's name is never sent.
+ * addresses), and the name the resident is saved under is replaced by "[התושב]".
+ *
+ * Two models: a light one does every job, and the strong one looks again only at what is about to be
+ * rejected or is unclear. Two keys: the free one, and optionally a paid one from another Google project.
+ * The paid one goes first; when Google refuses it the app goes on with the free one and tries the paid
+ * one again every few hours.
  */
 object Ai {
     private fun prefs(c: Context) = c.getSharedPreferences("crmnew_ai", Context.MODE_PRIVATE)
     fun geminiKey(c: Context): String = prefs(c).getString("gemini", "") ?: ""
     fun setGeminiKey(c: Context, k: String) = prefs(c).edit().putString("gemini", k.trim()).apply()
+    fun paidKey(c: Context): String = prefs(c).getString("geminiPaid", "") ?: ""
+    fun setPaidKey(c: Context, k: String) = prefs(c).edit().putString("geminiPaid", k.trim()).remove("paidUntil").remove("paidWhy").remove("paidTold").apply()
+    /** How many times a day the strong model may be asked on the paid key. */
+    fun strongCap(c: Context) = prefs(c).getInt("strongCap", 100)
+    fun setStrongCap(c: Context, n: Int) = prefs(c).edit().putInt("strongCap", n.coerceIn(0, 5000)).apply()
     fun claudeKey(c: Context): String = prefs(c).getString("claude", "") ?: ""
     fun setClaudeKey(c: Context, k: String) = prefs(c).edit().putString("claude", k.trim()).apply()
     fun gptKey(c: Context): String = prefs(c).getString("gpt", "") ?: ""
@@ -19,8 +29,9 @@ object Ai {
     /** The GPT model to use; the user can change it in Settings. */
     fun gptModel(c: Context): String = (prefs(c).getString("gptModel", "") ?: "").ifBlank { "gpt-4o-mini" }
     fun setGptModel(c: Context, m: String) = prefs(c).edit().putString("gptModel", m.trim()).apply()
-    fun anyKey(c: Context) = geminiKey(c).isNotBlank() || claudeKey(c).isNotBlank() || gptKey(c).isNotBlank()
-    private fun has(c: Context, p: String) = when (p) { "claude" -> claudeKey(c).isNotBlank(); "gpt" -> gptKey(c).isNotBlank(); else -> geminiKey(c).isNotBlank() }
+    fun anyKey(c: Context) = hasGemini(c) || claudeKey(c).isNotBlank() || gptKey(c).isNotBlank()
+    private fun hasGemini(c: Context) = geminiKey(c).isNotBlank() || paidKey(c).isNotBlank()
+    private fun has(c: Context, p: String) = when (p) { "claude" -> claudeKey(c).isNotBlank(); "gpt" -> gptKey(c).isNotBlank(); else -> hasGemini(c) }
     val PROVIDERS = listOf("gemini" to "Gemini", "claude" to "Claude", "gpt" to "GPT")
 
     /** The jobs the AI does; each can go to Gemini or to Claude. Writing out voice messages is Gemini only. */
@@ -40,32 +51,119 @@ object Ai {
         return listOf("gemini", "claude", "gpt").firstOrNull { has(c, it) } ?: "gemini"
     }
 
-    private fun askWith(c: Context, p: String, system: String, user: String, ms: Long) = when (p) {
-        "claude" -> askClaude(c, system, user, ms); "gpt" -> askGpt(c, system, user, ms); else -> askGemini(c, system, user, ms)
+    private fun askWith(c: Context, p: String, system: String, user: String, ms: Long, strong: Boolean) = when (p) {
+        "claude" -> askClaude(c, system, user, ms); "gpt" -> askGpt(c, system, user, ms); else -> askGemini(c, system, user, ms, strong)
     }
     @Volatile var lastError: String = ""
     @Volatile var lastTrail: String = ""
 
-    private val FALLBACK = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest")
-    @Volatile private var models: List<String>? = null
+    // ---------- the Gemini keys and models ----------
 
-    /** The flash models this key can use, newest first (asked from Google once); fixed list if that fails. */
-    private fun models(key: String): List<String> {
-        models?.let { return it }
+    private class GKey(val key: String, val paid: Boolean)
+    private const val PAID_PAUSE = 6 * 3_600_000L
+
+    /** There is a paid key, but Google refused it and the app is on the free one for now. */
+    fun paidPaused(c: Context) = paidKey(c).isNotBlank() && System.currentTimeMillis() < prefs(c).getLong("paidUntil", 0)
+
+    private fun keys(c: Context): List<GKey> {
+        val free = geminiKey(c).takeIf { it.isNotBlank() }?.let { GKey(it, false) }
+        val paid = paidKey(c).takeIf { it.isNotBlank() }?.let { GKey(it, true) }
+        return listOfNotNull(paid.takeIf { !paidPaused(c) || free == null }, free)
+    }
+
+    /** Google does not take this key now (no balance, revoked, not allowed). Told once, until it works again. */
+    private fun refused(c: Context, k: GKey, code: Int) {
+        if (!k.paid) return
+        val told = prefs(c).getBoolean("paidTold", false)
+        prefs(c).edit().putLong("paidUntil", System.currentTimeMillis() + PAID_PAUSE).putBoolean("paidTold", true)
+            .putString("paidWhy", if (code == 402) "נגמרה היתרה (קוד 402)" else "גוגל לא קיבל אותו (קוד $code)").apply()
+        if (!told) Notify.show(c, "המפתח בתשלום של Gemini לא פעיל", (if (code == 402) "כנראה נגמרה היתרה. " else "גוגל לא קיבל אותו. ") +
+            (if (geminiKey(c).isNotBlank()) "האפליקציה ממשיכה עם המפתח החינמי, ותנסה שוב את המפתח בתשלום כל כמה שעות." else "אין מפתח חינמי, ולכן הודעות חדשות יחכו ב\"לא ברור\"."), 5802)
+    }
+    private fun worked(c: Context, k: GKey) { if (k.paid && prefs(c).getBoolean("paidTold", false)) prefs(c).edit().remove("paidUntil").remove("paidWhy").remove("paidTold").apply() }
+
+    /** For Settings: which key does the work now. */
+    fun keyLine(c: Context): String = when {
+        !hasGemini(c) -> "אין מפתח Gemini"
+        paidKey(c).isBlank() -> "פעיל עכשיו: המפתח החינמי"
+        paidPaused(c) -> (if (geminiKey(c).isNotBlank()) "פעיל עכשיו: המפתח החינמי. " else "") + "המפתח בתשלום: " + (prefs(c).getString("paidWhy", "") ?: "") +
+            ". ניסיון נוסף ב-" + java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(prefs(c).getLong("paidUntil", 0)))
+        else -> "פעיל עכשיו: המפתח בתשלום. הדגם החזק נשאל היום ${strongToday(c)} פעמים מתוך ${strongCap(c)}"
+    }
+
+    private fun today() = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date())
+    private fun strongToday(c: Context) = if (prefs(c).getString("strongDay", "") == today()) prefs(c).getInt("strongN", 0) else 0
+    @Synchronized private fun countStrong(c: Context) { val n = strongToday(c); prefs(c).edit().putString("strongDay", today()).putInt("strongN", n + 1).apply() }
+
+    /** The light models, the preferred one first, and the one strong model. */
+    class Models(val light: List<String>, val strong: String)
+    private val LIGHT = listOf("gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-2.5-flash-lite")
+    private const val STRONG = "gemini-flash-latest"
+    private val models = java.util.concurrent.ConcurrentHashMap<String, Models>()
+
+    /** Sorts the names Google listed: 3.1 Flash Lite first (it has the most room), then the newer light ones; the newest full flash is the strong one. */
+    fun sortModels(names: List<String>): Models {
+        fun ver(n: String) = Regex("(\\d+(\\.\\d+)?)").find(n)?.value?.toDoubleOrNull() ?: 0.0
+        val flash = names.filter { it.contains("flash") && listOf("image", "tts", "audio", "live", "embedding", "exp", "preview").none { b -> it.contains(b) } }
+            .sortedWith(compareByDescending<String> { ver(it) }.thenBy { it.length })
+        val light = flash.filter { it.contains("lite") }.sortedBy { if (it == LIGHT[0]) 0 else 1 }
+        return Models((light + LIGHT).distinct().take(3), flash.firstOrNull { !it.contains("lite") } ?: STRONG)
+    }
+
+    /** The models this key can use (asked from Google once for each key); a fixed list if that fails. */
+    private fun models(key: String): Models {
+        models[key]?.let { return it }
+        val fixed = Models(LIGHT, STRONG)
         return try {
             val conn = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200").openConnection() as java.net.HttpURLConnection
             conn.connectTimeout = 5000; conn.readTimeout = 6000
             conn.setRequestProperty("x-goog-api-key", key)
-            if (conn.responseCode !in 200..299) return FALLBACK
-            val arr = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("models") ?: return FALLBACK
-            val found = (0 until arr.length()).map { arr.getJSONObject(it) }
+            if (conn.responseCode !in 200..299) return fixed
+            val arr = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("models") ?: return fixed
+            sortModels((0 until arr.length()).map { arr.getJSONObject(it) }
                 .filter { m -> (m.optJSONArray("supportedGenerationMethods")?.toString() ?: "").contains("generateContent") }
-                .map { it.optString("name").removePrefix("models/") }
-                .filter { it.contains("flash") && listOf("image", "tts", "audio", "live", "embedding", "exp", "preview").none { b -> it.contains(b) } }
-            fun ver(n: String) = Regex("(\\d+(\\.\\d+)?)").find(n)?.value?.toDoubleOrNull() ?: 0.0
-            val sorted = found.sortedWith(compareByDescending<String> { ver(it) }.thenBy { it.contains("lite") }.thenBy { it.length })
-            (sorted + FALLBACK).distinct().take(6).also { models = it }
-        } catch (e: Exception) { FALLBACK }
+                .map { it.optString("name").removePrefix("models/") }).also { models[key] = it }
+        } catch (e: Exception) { fixed }
+    }
+
+    /**
+     * Which models to try with this key, in order. A job starts with the light ones; when they are all busy the strong one
+     * is tried once. [strong]: only the strong one, once. On the paid key the strong one has a daily limit.
+     */
+    private fun order(c: Context, k: GKey, strong: Boolean): List<Pair<String, Boolean>> {
+        val m = models(k.key)
+        val top = if (k.paid && strongToday(c) >= strongCap(c)) emptyList() else listOf(m.strong to true)
+        return (if (strong) emptyList() else m.light.map { it to false }) + top
+    }
+
+    private fun badKey(code: Int, msg: String) = code == 401 || code == 402 || code == 403 || (code == 400 && msg.contains("api key", true))
+
+    /**
+     * One request with a recording: every key, every model, until one answers with words. [body] is made for each key,
+     * because a big file is uploaded to the key's own project. [busy] is told when it is worth trying again later.
+     */
+    private fun fromAudio(c: Context, readMs: Int, busy: () -> Unit, body: (String) -> ByteArray?): String? {
+        for (k in keys(c)) {
+            val b = try { body(k.key) } catch (e: Exception) { null } ?: continue
+            for ((model, strong) in order(c, k, false)) {
+                if (isResting(k, model)) { busy(); continue }
+                try {
+                    if (k.paid && strong) countStrong(c)
+                    val r = geminiPost("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent", k.key, b, "application/json; charset=utf-8", readMs = readMs)
+                    if (r.first !in 200..299) {
+                        if (badKey(r.first, r.second)) { refused(c, k, r.first); break }
+                        if (r.first == 429) rest(k, model, r.second)
+                        if (r.first == 429 || r.first >= 500) busy()
+                        continue
+                    }
+                    worked(c, k)
+                    val parts = JSONObject(r.second).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
+                    val t = (0 until parts.length()).map { parts.getJSONObject(it) }.filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }.trim()
+                    if (t.isNotEmpty()) return t
+                } catch (_: Exception) { busy() }
+            }
+        }
+        return null
     }
 
     /** Who the app works for, in the user's own words (from the wizard), for every prompt. */
@@ -118,37 +216,39 @@ object Ai {
     fun dropDepts() { deptCache = null }
 
     sealed class Res {
-        class Ok(val j: JSONObject) : Res()
+        /** [strong]: the strong model gave it. */
+        class Ok(val j: JSONObject, val strong: Boolean = false) : Res()
         object Busy : Res()
         class Bad(val why: String) : Res()
     }
 
     /** One JSON answer for a job, from the provider the user chose; the other one steps in when it is busy. */
-    fun ask(c: Context, system: String, user: String, totalMs: Long = 45_000, job: String = "filter", wait: Boolean = false): Res {
+    fun ask(c: Context, system: String, user: String, totalMs: Long = 45_000, job: String = "filter", wait: Boolean = false, strong: Boolean = false): Res {
         // background work goes one at a time with a breath in between; what the user asked for on the screen goes at once
         if (wait) synchronized(queue) {
             val gap = lastBg + 4_000 - System.currentTimeMillis()
             if (gap > 0) Thread.sleep(gap)
-            try { return askNow(c, system, user, totalMs, job) } finally { lastBg = System.currentTimeMillis() }
+            try { return askNow(c, system, user, totalMs, job, strong) } finally { lastBg = System.currentTimeMillis() }
         }
-        return askNow(c, system, user, totalMs, job)
+        return askNow(c, system, user, totalMs, job, strong)
     }
     private val queue = Any()
     @Volatile private var lastBg = 0L
 
-    /** A model that said its limit is reached rests until this time, so it is not asked for nothing. */
+    /** A model that said its limit is reached rests until this time, so it is not asked for nothing. Each key has its own limits. */
     private val resting = java.util.concurrent.ConcurrentHashMap<String, Long>()
-    private fun rest(model: String, body: String) {
+    private fun isResting(k: GKey, model: String) = (resting[k.key + "|" + model] ?: 0) > System.currentTimeMillis()
+    private fun rest(k: GKey, model: String, body: String) {
         val secs = Regex("\"retryDelay\"\\s*:\\s*\"(\\d+)").find(body)?.groupValues?.get(1)?.toLongOrNull() ?: 60
-        resting[model] = System.currentTimeMillis() + (if (body.contains("PerDay")) 60 * 60_000L else secs.coerceIn(5, 600) * 1000)
+        resting[k.key + "|" + model] = System.currentTimeMillis() + (if (body.contains("PerDay")) 60 * 60_000L else secs.coerceIn(5, 600) * 1000)
     }
 
-    private fun askNow(c: Context, system: String, user: String, totalMs: Long, job: String): Res {
+    private fun askNow(c: Context, system: String, user: String, totalMs: Long, job: String, strong: Boolean): Res {
         val first = providerFor(c, job)
-        val r = askWith(c, first, system, user, totalMs)
+        val r = askWith(c, first, system, user, totalMs, strong)
         if (r !is Res.Busy) return r
         val other = listOf("gemini", "claude", "gpt").firstOrNull { it != first && has(c, it) } ?: return r
-        return askWith(c, other, system, user, totalMs / 2)
+        return askWith(c, other, system, user, totalMs / 2, strong)
     }
 
     /** GPT (OpenAI), on the user's own key. The same masked text as the others get. */
@@ -259,45 +359,32 @@ object Ai {
     @Volatile var transcribeBusy = false
 
     private fun transcribeGemini(c: Context, audio: ByteArray, mime: String): String? {
-        val key = geminiKey(c)
         transcribeBusy = false
-        if (key.isBlank()) return null
-        for (model in models(key).take(3)) {
-            try {
-                val body = JSONObject()
-                    .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
-                        .put(JSONObject().put("text", "כתוב מילה במילה מה נאמר בהקלטה, בשפה שבה נאמר. בלי הקדמה ובלי הסבר. אם אין דיבור, כתוב: (אין דיבור)"))
-                        .put(JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
-                            .put("data", android.util.Base64.encodeToString(audio, android.util.Base64.NO_WRAP)))))))
-                    .put("generationConfig", JSONObject().put("temperature", 0))
-                val conn = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as java.net.HttpURLConnection
-                conn.requestMethod = "POST"; conn.doOutput = true; conn.connectTimeout = 10_000; conn.readTimeout = 60_000
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.setRequestProperty("x-goog-api-key", key)
-                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-                conn.disconnect()
-                if (code !in 200..299) { if (code == 429 || code == 503 || code == 500) transcribeBusy = true; continue }
-                val parts = JSONObject(text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                transcribeBusy = false
-                return (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }.trim().take(4000)
-            } catch (_: Exception) {}
-        }
-        return null
+        if (!hasGemini(c)) return null
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
+                .put(JSONObject().put("text", "כתוב מילה במילה מה נאמר בהקלטה, בשפה שבה נאמר. בלי הקדמה ובלי הסבר. אם אין דיבור, כתוב: (אין דיבור)"))
+                .put(JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
+                    .put("data", android.util.Base64.encodeToString(audio, android.util.Base64.NO_WRAP)))))))
+            .put("generationConfig", JSONObject().put("temperature", 0)).toString().toByteArray(Charsets.UTF_8)
+        val t = fromAudio(c, 60_000, { transcribeBusy = true }) { body }
+        if (t != null) transcribeBusy = false
+        return t?.take(4000)
     }
 
-    /** One JSON answer from Gemini, trying the next model when one is busy. */
-    fun askGemini(c: Context, system: String, user: String, totalMs: Long = 45_000): Res {
-        val key = geminiKey(c)
-        if (key.isBlank()) return Res.Bad("אין מפתח Gemini")
+    /** One JSON answer from Gemini, trying the next model when one is busy, and the free key when the paid one is refused. */
+    fun askGemini(c: Context, system: String, user: String, totalMs: Long = 45_000, strong: Boolean = false): Res {
+        val keys = keys(c)
+        if (keys.isEmpty()) return Res.Bad("אין מפתח Gemini")
         val until = System.currentTimeMillis() + totalMs
         val trail = ArrayList<String>()
         var busy = false
-        for (model in models(key)) {
+        var bad = ""
+        all@ for (k in keys) for ((model, top) in order(c, k, strong)) {
+            val name = model + (if (k.paid) " (בתשלום)" else "")
             val left = until - System.currentTimeMillis()
-            if (left < 3000) { trail.add("נגמר הזמן"); busy = true; break }
-            if ((resting[model] ?: 0) > System.currentTimeMillis()) { trail.add("$model: במנוחה, המכסה שלו נגמרה כרגע"); busy = true; continue }
+            if (left < 3000) { trail.add("נגמר הזמן"); busy = true; break@all }
+            if (isResting(k, model)) { trail.add("$name: במנוחה, המכסה שלו נגמרה כרגע"); busy = true; continue }
             val gen = JSONObject().put("responseMimeType", "application/json").put("temperature", 0.2)
             if (model.startsWith("gemini-2.5")) gen.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
             val body = JSONObject()
@@ -305,57 +392,75 @@ object Ai {
                 .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))))
                 .put("generationConfig", gen).toString()
             try {
+                if (k.paid && top) countStrong(c)
                 val conn = java.net.URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as java.net.HttpURLConnection
                 conn.requestMethod = "POST"; conn.doOutput = true
-                conn.connectTimeout = minOf(8000L, left).toInt(); conn.readTimeout = minOf(20000L, left).toInt()
+                conn.connectTimeout = minOf(8000L, left).toInt(); conn.readTimeout = minOf(if (top) 30000L else 20000L, left).toInt()
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                conn.setRequestProperty("x-goog-api-key", key)
+                conn.setRequestProperty("x-goog-api-key", k.key)
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
                 conn.disconnect()
                 if (code !in 200..299) {
                     val msg = try { JSONObject(text).getJSONObject("error").optString("message") } catch (e: Exception) { "" }
-                    trail.add("$model: $code ${msg.take(70)}".trim())
-                    if (code == 404) continue
-                    if (code == 429) rest(model, text)
-                    if (code == 429 || code >= 500) { busy = true; continue }
-                    lastTrail = trail.joinToString("\n"); lastError = "Gemini קוד $code"
-                    return Res.Bad(if (code == 400 || code == 401 || code == 403) "המפתח של Gemini לא התקבל (קוד $code)" else "Gemini קוד $code")
+                    trail.add("$name: $code ${msg.take(70)}".trim())
+                    if (badKey(code, msg)) {
+                        refused(c, k, code)
+                        bad = if (code == 402) "ב-Gemini נגמרה היתרה (קוד 402)" else "המפתח של Gemini לא התקבל (קוד $code)"
+                        continue@all
+                    }
+                    if (code == 429) rest(k, model, text)
+                    if (code == 429 || code >= 500) busy = true else if (code != 404) bad = "Gemini קוד $code"
+                    continue
                 }
+                worked(c, k)
                 val ps = JSONObject(text).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
                 val out = (0 until ps.length()).map { ps.getJSONObject(it) }.filter { !it.optBoolean("thought") }.joinToString("") { it.optString("text") }
                 val j = JSONObject(out.substring(out.indexOf('{'), out.lastIndexOf('}') + 1))
-                trail.add("$model: ✓")
+                trail.add("$name: ✓")
                 lastTrail = trail.joinToString("\n"); lastError = ""
-                return Res.Ok(j)
+                return Res.Ok(j, top)
             } catch (e: java.net.SocketTimeoutException) {
-                trail.add("$model: לא ענה בזמן"); busy = true
+                trail.add("$name: לא ענה בזמן"); busy = true
             } catch (e: Exception) {
-                trail.add("$model: ${(e.message ?: e.javaClass.simpleName).take(60)}"); busy = true
+                trail.add("$name: ${(e.message ?: e.javaClass.simpleName).take(60)}"); busy = true
             }
         }
         lastTrail = trail.joinToString("\n")
         if (busy) { lastError = "Gemini עמוס כרגע או שהמכסה החינמית נגמרה. ננסה שוב לבד"; return Res.Busy }
-        lastError = "לא נמצא מודל Gemini זמין"
+        lastError = bad.ifEmpty { if (strong) "הדגם החזק הגיע למגבלה היומית" else "לא נמצא מודל Gemini זמין" }
         return Res.Bad(lastError)
     }
 
     // ---------- is it a request ----------
 
-    /** Returns (verdict, why): request | noise | unclear | retry. */
-    fun judge(c: Context, sender: String, texts: List<String>, totalMs: Long = 60_000): Pair<String, String> {
+    /**
+     * Returns (verdict, why): request | noise | unclear | retry. [texts] are already masked.
+     * The light model reads everything. Only what it would reject, or can't tell, goes once to the strong one ([recheck]);
+     * when that one can't answer, the user decides. Nothing is rejected on the light model's word alone.
+     */
+    fun judge(c: Context, texts: List<String>, recheck: Boolean = true, totalMs: Long = 60_000): Pair<String, String> {
         val system = who(c) + """
 קרא את כל ההודעות של השולח יחד והחלט:
 - "request": יש בקשה, תלונה או שאלה שצריך לטפל בה (בעיה שמתוארת, מקום, "אפשר לעזור", "מתי יטפלו", נושא של אחת המחלקות).
 - "noise": אין מה לטפל: תודה, ברכה, תגובה, מדבקה, תמונה בלי מילים, שיחה אישית או חברית, פרסומת או ניוזלטר.
 - "unclear": אי אפשר לדעת.
+תלונה שלא ענו או לא חזרו אליו היא "request". [כתובת], [טלפון] ו[מספר מזהה] הם פרטים שהוסתרו: [מספר מזהה] הוא בדרך כלל תעודת זהות שהתושב שלח כדי שיטפלו בו, ולכן לא "noise".
 המחלקות:
 """ + deptLines(c) + exampleText(c, "request", "החלטות קודמות של המשתמש על הודעות דומות. פעל לפיהן:") + """
 ענה ב-JSON בלבד: {"verdict":"request|noise|unclear","why":"משפט קצר בעברית"}"""
         val user = "שולח: תושב\nהודעות:\n" + texts.joinToString("\n") { "- " + it.take(1500) }
+        fun said(r: Res.Ok): Pair<String, String> { val v = r.j.optString("verdict"); return (if (v in setOf("request", "noise", "unclear")) v else "unclear") to r.j.optString("why") }
         return when (val r = ask(c, system, user, totalMs, "filter", wait = true)) {
-            is Res.Ok -> { val v = r.j.optString("verdict"); (if (v in setOf("request", "noise", "unclear")) v else "unclear") to r.j.optString("why") }
+            is Res.Ok -> {
+                val one = said(r)
+                if (one.first == "request" || !recheck || r.strong || providerFor(c, "filter") != "gemini") one
+                else when (val r2 = ask(c, system, user, 40_000, "filter", wait = true, strong = true)) {
+                    is Res.Ok -> said(r2)
+                    else -> "unclear" to (if (one.first == "unclear" && one.second.isNotBlank()) one.second else "לא נראתה בקשה, אבל הבדיקה השנייה לא הצליחה כרגע")
+                }
+            }
             is Res.Busy -> "retry" to ""
             is Res.Bad -> "unclear" to r.why
         }
@@ -383,17 +488,20 @@ object Ai {
 
     // ---------- "מה לעשות": next steps for a ticket ----------
 
-    /** Two or three short next steps for the user, from the conversation. Empty when no AI answers. */
+    /**
+     * Two or three short next steps for the user, from the conversation. Empty when no AI answers.
+     * The resident's name does not leave the phone: [texts] have "[התושב]" in its place, and it comes back here.
+     */
     fun nextSteps(c: Context, name: String, summary: String, texts: List<String>): List<String> {
         if (!anyKey(c)) return emptyList()
         val system = who(c) + """
 אתה עוזר למשתמש לטפל בפנייה של תושב. קרא את ההתכתבות והצע 2 או 3 פעולות המשך קצרות ומעשיות שהמשתמש יעשה בעצמו.
 כל פעולה: משפט קצר שמתחיל בפועל, עד 8 מילים, עם שם האדם או המחלקה אם ידוע. למשל: "לדבר עם משה כהן", "להעביר למחלקת חינוך את הבקשה".
 אל תמציא פרטים שלא מופיעים. ענה ב-JSON בלבד: {"steps":["...","..."]}"""
-        val user = "התושב: " + Filter.mask(name) + "\nסיכום: " + Filter.mask(summary).take(400) +
-            "\nההודעות האחרונות:\n" + texts.takeLast(12).joinToString("\n") { "- " + Filter.mask(it).take(600) }
+        val user = "לתושב קוראים כאן [התושב].\nסיכום: " + Journal.hide(summary, name).take(400) +
+            "\nההודעות האחרונות:\n" + texts.takeLast(12).joinToString("\n") { "- " + it.take(600) }
         return when (val r = ask(c, system, user, 40_000, "classify")) {
-            is Res.Ok -> r.j.optJSONArray("steps")?.let { a -> (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() }.take(3) } ?: emptyList()
+            is Res.Ok -> r.j.optJSONArray("steps")?.let { a -> (0 until a.length()).map { Journal.back(a.optString(it).trim(), name) }.filter { it.isNotEmpty() }.take(3) } ?: emptyList()
             else -> emptyList()
         }
     }
@@ -451,58 +559,38 @@ object Ai {
     /** One line, a short summary and a transcript (in Hebrew) of a recorded phone call. Null when Gemini can't make one now. */
     fun callSummary(c: Context, audio: java.io.File, mime: String): Call? {
         callBusy = false
-        val key = geminiKey(c)
-        if (key.isBlank() || !audio.exists() || audio.length() < 1000) return null
+        if (!hasGemini(c) || !audio.exists() || audio.length() < 1000) return null
         val prompt = """זו הקלטה של שיחת טלפון בין מי שמטפל בפניות לבין תושב. ענה בטקסט רגיל, בעברית, בלי Markdown, בדיוק בשלושת החלקים האלה:
 בקצרה: משפט אחד, עד 20 מילים: מה עלה ומה סוכם
 סיכום: 2 עד 4 משפטים: מה התושב ביקש או סיפר, מה נאמר לו, ומה סוכם להמשך (מי, מה, עד מתי) אם נאמר
 תמלול:
 מה נאמר, מילה במילה, כל דובר בשורה חדשה
 אל תמציא פרטים. אם אין בשיחה שום בקשה, כתוב בסיכום שזו שיחה חברית בלי בקשה. אם אין דיבור, כתוב בקצרה ובסיכום: (אין דיבור בהקלטה)""" + rulesText(c)
+        val t = fromAudio(c, 300_000, { callBusy = true }) { key -> withFile(key, prompt, audio, mime) } ?: return null
+        callBusy = false
+        return parseCall(t)
+    }
+
+    /** The prompt together with the recording: inside the request, or uploaded first when it is big. */
+    private fun withFile(key: String, prompt: String, audio: java.io.File, mime: String): ByteArray? {
         val part = if (audio.length() < 14_000_000) JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
                 .put("data", android.util.Base64.encodeToString(audio.readBytes(), android.util.Base64.NO_WRAP)))
             else JSONObject().put("fileData", JSONObject().put("mimeType", mime).put("fileUri", uploadToGemini(key, audio, mime) ?: return null))
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
+        return JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
                 .put(JSONObject().put("text", prompt)).put(part))))
             .put("generationConfig", JSONObject().put("temperature", 0.2)).toString().toByteArray(Charsets.UTF_8)
-        for (model in models(key).take(3)) {
-            try {
-                val r = geminiPost("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent", key, body, "application/json; charset=utf-8")
-                if (r.first !in 200..299) { if (r.first == 429 || r.first >= 500) callBusy = true; continue }
-                val parts = JSONObject(r.second).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                val t = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }.trim()
-                if (t.isNotEmpty()) { callBusy = false; return parseCall(t) }
-            } catch (_: Exception) { callBusy = true }
-        }
-        return null
     }
 
     /** A protocol (in Hebrew) of a recorded meeting. Null when Gemini can't make one now. */
     fun protocol(c: Context, audio: java.io.File, mime: String, title: String, whenText: String): String? {
-        val key = geminiKey(c)
-        if (key.isBlank() || !audio.exists() || audio.length() < 1000) return null
+        if (!hasGemini(c) || !audio.exists() || audio.length() < 1000) return null
         val prompt = """זו הקלטה של פגישה בשם "$title" ($whenText). כתוב פרוטוקול מסודר בעברית, בטקסט רגיל בלי סימני Markdown:
 משתתפים (רק מי שנאמר שמו בהקלטה)
 נושאים שעלו, בקצרה
 החלטות
 משימות להמשך: מה, מי אחראי, עד מתי (אם נאמר)
 אל תמציא פרטים שלא נאמרו. אם אין דיבור בהקלטה, כתוב רק: (אין דיבור בהקלטה)"""
-        val part = if (audio.length() < 14_000_000) JSONObject().put("inlineData", JSONObject().put("mimeType", mime)
-                .put("data", android.util.Base64.encodeToString(audio.readBytes(), android.util.Base64.NO_WRAP)))
-            else JSONObject().put("fileData", JSONObject().put("mimeType", mime).put("fileUri", uploadToGemini(key, audio, mime) ?: return null))
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray()
-                .put(JSONObject().put("text", prompt)).put(part))))
-            .put("generationConfig", JSONObject().put("temperature", 0.2)).toString().toByteArray(Charsets.UTF_8)
-        for (model in models(key).take(3)) {
-            try {
-                val r = geminiPost("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent", key, body, "application/json; charset=utf-8")
-                if (r.first !in 200..299) continue
-                val parts = JSONObject(r.second).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts")
-                val t = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }.trim()
-                if (t.isNotEmpty()) return t
-            } catch (_: Exception) {}
-        }
-        return null
+        return fromAudio(c, 300_000, {}) { key -> withFile(key, prompt, audio, mime) }
     }
 
     // ---------- department, summary, urgency ----------
@@ -524,7 +612,7 @@ object Ai {
 ענה ב-JSON בלבד: {"div":"","dep":"","summary":"","urgent":false,"solved":false,"request":true,"now":""}"""
         val user = (if (journal.isBlank()) "" else "יומן הטיפול:\n$journal\n\n") + "השיחה:\n" + texts.takeLast(30).joinToString("\n") { it.take(800) }
         val r = ask(c, system, user, job = "classify", wait = true) as? Res.Ok ?: return null
-        return Enrich(r.j.optString("div"), r.j.optString("dep"), r.j.optString("summary").take(200),
+        return Enrich(r.j.optString("div"), r.j.optString("dep"), r.j.optString("summary").replace("[התושב]", "התושב").take(200),
             r.j.optBoolean("urgent"), r.j.optBoolean("solved"), r.j.optBoolean("request", true), r.j.optString("now").trim().take(400))
     }
 
@@ -546,15 +634,15 @@ line: משפט אחד קצר ליומן הטיפול, עד 20 מילים, בגו
 
     // ---------- drafts ----------
 
-    /** A short reply the user can edit and send himself. Null when Gemini can't answer now. */
+    /** A short reply the user can edit and send himself. The name is put in on the phone. Null when Gemini can't answer now. */
     fun draft(c: Context, texts: List<String>, firstName: String): String? {
         val system = who(c) + """
 כתוב טיוטת תשובה קצרה בוואטסאפ לתושב, בעברית, בגוף ראשון, בנימוס ובלי הבטחות שאי אפשר לעמוד בהן.
 שתיים עד שלוש שורות. בלי חתימה. אל תמציא עובדות, תאריכים או שמות של עובדים.
 ענה ב-JSON בלבד: {"text":"..."}"""
-        val user = "שם פרטי של התושב: ${firstName.ifBlank { "(לא ידוע)" }}\nהשיחה:\n" + texts.takeLast(25).joinToString("\n") { it.take(800) }
+        val user = (if (firstName.any { it.isLetter() }) "אם פונים לתושב בשמו, כתוב [התושב] במקום השם." else "שם התושב לא ידוע, אל תפנה אליו בשם.") + "\nהשיחה:\n" + texts.takeLast(25).joinToString("\n") { it.take(800) }
         val r = ask(c, system, user, job = "draft") as? Res.Ok ?: return null
-        return r.j.optString("text").takeIf { it.isNotBlank() }
+        return r.j.optString("text").replace("[התושב]", firstName).takeIf { it.isNotBlank() }
     }
 
     /** A short note to a department contact, with what the resident asks. */
@@ -597,12 +685,12 @@ when: מתי התזכורת במילים כפי שנאמרו ("מחר ב-9", "ב
     /** A quick check of the key, for the settings screen. */
     fun test(c: Context): String {
         if (!anyKey(c)) return "אין מפתח"
-        val (v, why) = judge(c, "בדיקה", listOf("שלום, יש בור גדול בכביש ליד הבית שלי, מתי יתקנו?"), 20_000)
+        val (v, why) = judge(c, listOf("שלום, יש בור גדול בכביש ליד הבית שלי, מתי יתקנו?"), recheck = false, totalMs = 20_000)
         val head = when (v) {
             "request" -> "✓ המפתח עובד"
             "retry" -> "המפתח נשמר. $lastError"
             else -> if (why.contains("לא התקבל")) why else "✓ המפתח עובד (בדיקה: $v)"
         }
-        return if (v == "request") head else head + "\n" + lastTrail
+        return (if (v == "request") head else head + "\n" + lastTrail) + (if (hasGemini(c)) "\n" + keyLine(c) else "")
     }
 }

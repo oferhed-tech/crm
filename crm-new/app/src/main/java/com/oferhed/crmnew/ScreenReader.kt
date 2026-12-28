@@ -60,6 +60,8 @@ class ScreenReader : AccessibilityService() {
                 root.findAccessibilityNodeInfosByViewId("$pkg:id/$id")?.firstOrNull()?.text?.toString()
                     ?.let { WaListener.clean(it) }?.takeIf { it.isNotEmpty() }
             } ?: return // not inside a chat
+        // the same titles are on other screens too (a list, a contact's page): a real chat also has a place to write
+        if (!canWrite(root, pkg)) { lastNote = "מסך וואטסאפ פתוח בלי תיבת כתיבה, ולכן לא נקרא כשיחה"; return }
         if (name != chat) { chat = name; days.clear() }
         val list = root.findAccessibilityNodeInfosByViewId("android:id/list")?.lastOrNull()
             ?: biggestList(root)
@@ -78,7 +80,7 @@ class ScreenReader : AccessibilityService() {
             if (Filter.isFamily(app, name)) { lastNote = "$name: משפחה וחברים, לא נשמר"; return@Thread }
             // only someone with an open ticket: by the name of the chat, or by the phone number
             val idx = Fs.openTicketOf(app, name) ?: Filter.openByPhone(app, name)
-                ?: run { lastNote = "$name: אין לו פנייה פתוחה, לא נשמר"; again(name, fresh); return@Thread }
+                ?: run { noTicket(app, name, fresh, pkg); again(name, fresh); return@Thread }
             val person = idx.name
             val have = Fs.ticketTexts(app, idx.id) ?: run { lastNote = "לא הצלחתי לקרוא את הפנייה של $person"; again(name, fresh); return@Thread }
             val add = fresh.filter { Fs.flat(it.text) !in have }
@@ -89,6 +91,33 @@ class ScreenReader : AccessibilityService() {
             if (n > 0) Journal.sent(app, idx.id, add.filter { Profile.isMe(app, it.sender) }) else again(name, fresh)
             lastNote = if (n > 0) "נקראו $n הודעות חדשות מהצ'אט של $person" else "קריאת הצ'אט של $person לא נשמרה"
         }.start()
+    }
+
+    /** Someone without an open ticket: nothing is saved, unless the user turned on "בדיקת צ'אט פתוח". Then what he wrote in the last day waits for the filter. */
+    private fun noTicket(app: Context, name: String, fresh: List<ChatRows.Msg>, pkg: String) {
+        lastNote = "$name: אין לו פנייה פתוחה, לא נשמר"
+        if (!Filter.openChat(app)) return
+        val idx = Fs.indexOrNull(app) ?: return
+        // what was written before his last ticket was closed was already dealt with
+        val closed = idx[name]?.let { Archive.millis(it.updated) } ?: 0L
+        val his = fresh.filter { !it.out && it.at > closed && !Words.isPicture(it.text) && !Words.voiceNoWords(it.text) }
+        if (his.isEmpty()) return
+        Filter.fromScreen(app, name, his.map { it.text to it.at }, pkg)
+        lastNote = "$name: אין לו פנייה פתוחה, ההודעות מהיום נבדקות"
+        try { Filter.process(app) } catch (_: Exception) {}
+    }
+
+    /** Is there a box to write a message in (and not only a search box)? */
+    private fun canWrite(root: AccessibilityNodeInfo, pkg: String): Boolean {
+        if (root.findAccessibilityNodeInfosByViewId("$pkg:id/entry")?.any { it.isVisibleToUser } == true) return true
+        var left = 800
+        fun go(n: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (left-- <= 0 || depth > 30) return false
+            if (n.isEditable && n.isVisibleToUser && n.viewIdResourceName?.contains("search") != true) return true
+            for (i in 0 until n.childCount) if (n.getChild(i)?.let { go(it, depth + 1) } == true) return true
+            return false
+        }
+        return go(root, 0)
     }
 
     /** Not saved now (no open ticket yet, or no connection): the same messages are looked at again in half a minute. */

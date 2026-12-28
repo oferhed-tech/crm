@@ -17,6 +17,7 @@ import android.widget.TextView
 class SignInActivity : Activity() {
     private lateinit var msg: TextView
     private lateinit var go: Button
+    private lateinit var have: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Style.apply(this, false)
@@ -34,9 +35,43 @@ class SignInActivity : Activity() {
         })
         go = Button(this).apply { text = "כניסה עם גוגל"; isAllCaps = false; textSize = 17f; setOnClickListener { start() } }
         root.addView(go, LinearLayout.LayoutParams(-1, -2))
+        have = Button(this).apply { text = "כבר יש לי מערכת (טלפון חדש)"; isAllCaps = false; textSize = 15f; setOnClickListener { existing() } }
+        root.addView(have, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         msg = TextView(this).apply { textSize = 14f; setTextColor(Style.T.muted); gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0) }
         root.addView(msg)
         setContentView(root)
+    }
+
+    /** The user's own system from another phone, opened with the Google account that was connected to it there. */
+    private fun existing() {
+        fun free(s: String) { go.isEnabled = true; have.isEnabled = true; msg.text = s }
+        go.isEnabled = false; have.isEnabled = false; msg.text = "בחר את חשבון הגוגל שחיברת בטלפון הישן..."
+        GSignIn.get(this) { id, err ->
+            if (id == null) { free(err); return@get }
+            msg.text = "פותח את המערכת שלך..."
+            Thread {
+                val e = Fs.openExisting(this, id)
+                runOnUiThread {
+                    if (e.isNotEmpty()) free(e)
+                    else android.app.AlertDialog.Builder(this, Style.dialogTheme()).setTitle("המערכת נפתחה").setMessage("יש לך קובץ הגדרות ששמרת בטלפון הישן?")
+                        .setPositiveButton("בחירת הקובץ") { _, _ ->
+                            try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), Backup.OPEN) } catch (_: Exception) { enter() } }
+                        .setNegativeButton("להמשיך בלי") { _, _ -> enter() }.setCancelable(false).show()
+                }
+            }.start()
+        }
+    }
+
+    private fun enter() { startActivity(Intent(this, MainActivity::class.java)); finish() }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != Backup.OPEN) return
+        val from = data?.data
+        if (resultCode == RESULT_OK && from != null && !Backup.read(applicationContext, from))
+            android.widget.Toast.makeText(this, "זה לא קובץ הגדרות של האפליקציה. אפשר לשחזר גם אחר כך, בהגדרות.", android.widget.Toast.LENGTH_LONG).show()
+        enter()
     }
 
     private fun start() {

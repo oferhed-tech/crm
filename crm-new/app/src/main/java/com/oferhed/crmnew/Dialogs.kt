@@ -158,7 +158,7 @@ object Dialogs {
             hint.text = "ג'מיני מנסח סיכום..."
             Thread {
                 val m = Fs.ticketMessages(a, t.id)
-                val note = if (m != null) Ai.transferNote(a, Enricher.texts(a, m), dept.name) else null
+                val note = if (m != null) Ai.transferNote(a, Enricher.texts(a, m, t.name), dept.name)?.replace("[התושב]", "התושב") else null
                 ui.post { if (note != null) msg.setText(note); hint.text = if (note != null) "הסיכום של ג'מיני. אפשר לערוך." else "" }
             }.start()
         }
@@ -171,7 +171,8 @@ object Dialogs {
                 Thread {
                     // the WhatsApp to the department has gone out; undo returns only the ticket to how it was
                     Undo.later("הועברה ל${dept.name}", Undo.take(a, t.id))
-                    Fs.updateTicket(a, t.id, mapOf("status" to "dept", "note" to "הועברה ל${dept.name} (${c.first}) ב-${hhmm()}"))
+                    Fs.updateTicket(a, t.id, mapOf("status" to "dept", "note" to "הועברה ל${dept.name} (${c.first}) ב-${hhmm()}",
+                        "deptAt" to System.currentTimeMillis(), "deptId" to dept.id, "deptName" to dept.name, "deptWho" to c.first, "deptPhone" to c.second))
                     Fs.addNote(a, t.id, "הועבר ל${dept.name} (${c.first}): ${msg.text.toString().take(500)}")
                     ui.post { done() }
                 }.start()
@@ -194,7 +195,7 @@ object Dialogs {
         if (!Ai.anyKey(a)) text.setText("שלום $first, קיבלתי את פנייתך ואני מטפל בה. אעדכן בהקדם.")
         else Thread {
             val m = Fs.ticketMessages(a, t.id)
-            val d = if (m != null) Ai.draft(a, Enricher.texts(a, m), first) else null
+            val d = if (m != null) Ai.draft(a, Enricher.texts(a, m, t.name), first) else null
             ui.post { text.setText(d ?: "שלום $first, קיבלתי את פנייתך ואני מטפל בה. אעדכן בהקדם.") }
         }.start()
         AlertDialog.Builder(a, Style.dialogTheme()).setTitle("טיוטת תשובה")

@@ -96,12 +96,16 @@ object Fs {
         val tok = p.getString("idToken", null)
         if (tok != null && now < p.getLong("exp", 0)) return tok
         val refresh = p.getString("refresh", null)
-        val r = if (refresh == null) {
+        fun renew(rt: String) = http("POST", "https://securetoken.googleapis.com/v1/token?key=$API_KEY", "grant_type=refresh_token&refresh_token=$rt", null, form = true)
+        var r = if (refresh == null) {
             http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=$API_KEY",
                 JSONObject().put("returnSecureToken", true).toString(), null)
-        } else {
-            http("POST", "https://securetoken.googleapis.com/v1/token?key=$API_KEY",
-                "grant_type=refresh_token&refresh_token=$refresh", null, form = true)
+        } else renew(refresh)
+        // the same user's second way in, kept when a Google account was linked; only if the first one is refused
+        val second = p.getString("refresh2", null)
+        if (refresh != null && r.code == 400 && !second.isNullOrEmpty() && second != refresh) {
+            val r2 = renew(second)
+            if (r2.code in 200..299 && JSONObject(r2.body).optString("user_id") == p.getString("uid", "")) r = r2
         }
         if (r.code !in 200..299) { lastStatus = "כניסה נכשלה (${r.code})"; return null }
         val j = JSONObject(r.body)
@@ -130,6 +134,96 @@ object Fs {
         return ""
     }
 
+    // ---------- the first system (crm-ofer-new) on another phone ----------
+
+    /** The Google account that opens this system on a new phone ("" = none yet). */
+    fun linkedMail(c: Context): String = prefs(c).getString("linkMail", "") ?: ""
+
+    private fun idp(key: String, googleIdToken: String, current: String?): JSONObject? {
+        val body = JSONObject().put("postBody", "id_token=$googleIdToken&providerId=google.com")
+            .put("requestUri", "http://localhost").put("returnIdpCredential", true).put("returnSecureToken", true)
+        if (current != null) body.put("idToken", current)
+        val r = http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:signInWithIdp?key=$key", body.toString(), null)
+        val j = try { JSONObject(r.body) } catch (e: Exception) { JSONObject() }
+        val e = j.optJSONObject("error")?.optString("message") ?: j.optString("errorMessage")
+        idpError = if (r.code in 200..299 && e.isEmpty()) "" else e.ifEmpty { "קוד ${r.code}" }
+        return if (idpError.isEmpty()) j else null
+    }
+    @Volatile private var idpError = ""
+
+    private fun idpText(): String = when {
+        idpError.startsWith("OPERATION_NOT_ALLOWED") -> "הכניסה עם גוגל עוד לא הופעלה ב-Firebase של המערכת הזאת. צריך להפעיל אותה שם פעם אחת."
+        idpError.startsWith("INVALID_IDP_RESPONSE") || idpError.startsWith("INVALID_CREDENTIAL") -> "ה-Firebase של המערכת הזאת עוד לא מקבל את הכניסה מהאפליקציה. צריך להוסיף שם את מזהה הלקוח, לפי ההוראות."
+        idpError.startsWith("FEDERATED_USER_ID_ALREADY_LINKED") || idpError.startsWith("EMAIL_EXISTS") -> "חשבון הגוגל הזה כבר מחובר למשתמש אחר במערכת. אפשר לבחור חשבון גוגל אחר."
+        else -> "החיבור לא הצליח: " + idpError.take(100)
+    }
+
+    /** Reads one ticket with this token: does the database let it in? null = could not check. */
+    private fun opens(idToken: String): Boolean? = try {
+        when (http("GET", "https://firestore.googleapis.com/v1/projects/$LEGACY_PROJECT/databases/(default)/documents/tickets?pageSize=1", null, idToken).code) {
+            in 200..299 -> true; 401, 403 -> false; else -> null }
+    } catch (e: Exception) { null }
+
+    private fun keepSession(c: Context, j: JSONObject, extra: (android.content.SharedPreferences.Editor) -> Unit) {
+        val e = prefs(c).edit().putString("idToken", j.getString("idToken")).putString("refresh", j.getString("refreshToken")).putString("uid", j.getString("localId"))
+            .putLong("exp", System.currentTimeMillis() + ((j.optString("expiresIn", "3600").toLongOrNull() ?: 3600) - 120) * 1000)
+        extra(e); e.commit()
+        uidCache = j.getString("localId")
+    }
+
+    /**
+     * On the phone that has the system: adds a Google account to the user it already is. The user, its id and all the
+     * tickets stay as they are, and this phone keeps its own way in, so nothing here can lock it out.
+     * Returns "" or what went wrong.
+     */
+    fun linkGoogle(c: Context, googleIdToken: String): String = try {
+        if (isUsers(c)) "במערכת הזאת כבר נכנסים עם גוגל" else {
+            val tok = token(c); val mine = uid(c)
+            if (tok == null || mine.isEmpty()) "אין חיבור כרגע" else {
+                val j = idp(LEGACY_KEY, googleIdToken, tok)
+                when {
+                    j == null -> idpText()
+                    j.optString("localId") != mine -> "גוגל החזיר משתמש אחר, ולכן לא שיניתי כלום"
+                    else -> {
+                        // what this phone uses today stays; the new way in is only tried
+                        val ok = opens(j.optString("idToken"))
+                        prefs(c).edit().putString("linkMail", j.optString("email").lowercase()).putBoolean("linkOk", ok == true)
+                            .putString("refresh2", j.optString("refreshToken")).commit()
+                        when (ok) { true -> ""; false -> "החשבון חובר, אבל כללי האבטחה ב-Firebase לא נותנים לו לקרוא את הפניות. הטלפון הזה ממשיך לעבוד כרגיל."
+                            null -> "החשבון חובר, אבל לא הצלחתי לבדוק אותו. כדאי ללחוץ שוב כשיש חיבור טוב." }
+                    }
+                }
+            }
+        }
+    } catch (e: Exception) { "אין חיבור כרגע" }
+
+    fun linkWorks(c: Context) = linkedMail(c).isNotEmpty() && prefs(c).getBoolean("linkOk", false)
+
+    /** On a new phone: opens the first system with the Google account that was linked to it. Returns "" or what went wrong. */
+    fun openExisting(c: Context, googleIdToken: String): String = try {
+        val j = idp(LEGACY_KEY, googleIdToken, null)
+        val none = "לחשבון הזה אין מערכת קיימת. צריך קודם לחבר אותו בטלפון הישן: הגדרות, מעבר לטלפון חדש."
+        if (j == null) idpText() else {
+            val id = j.optString("idToken")
+            if (j.optBoolean("isNewUser")) {
+                // Google sign-in just made an empty user here. It is taken off at once, or the account could not be linked later.
+                try { http("POST", "https://identitytoolkit.googleapis.com/v1/accounts:delete?key=$LEGACY_KEY", JSONObject().put("idToken", id).toString(), null) } catch (_: Exception) {}
+                none
+            } else when (opens(id)) {
+                null -> "אין חיבור כרגע. נסה שוב בעוד רגע."
+                false -> none
+                true -> {
+                    keepSession(c, j) { e -> e.putString("mode", "legacy").putString("linkMail", j.optString("email").lowercase()).putBoolean("linkOk", true)
+                        // the lists of departments were filled long ago: what the user deleted there does not come back
+                        .putBoolean("seeded", true).putBoolean("seededV2", true).putBoolean("seededV3_" + SUB_V3.hashCode(), true) }
+                    c.getSharedPreferences("crmnew_filter", Context.MODE_PRIVATE).edit().putBoolean("sweep23", true).apply()
+                    modeCache = "legacy"; forgetAll()
+                    ""
+                }
+            }
+        }
+    } catch (e: Exception) { "אין חיבור כרגע. נסה שוב בעוד רגע." }
+
     /** Is the signed-in email on the owner's invite list? null: could not check. */
     fun invited(c: Context): Boolean? {
         val tok = token(c) ?: return null
@@ -139,14 +233,14 @@ object Fs {
 
     fun signOut(c: Context) {
         prefs(c).edit().remove("idToken").remove("refresh").remove("uid").remove("email").remove("exp").apply()
-        uidCache = ""
+        uidCache = ""; forgetAll()
     }
 
     fun sha(s: String): String =
         MessageDigest.getInstance("SHA-1").digest(s.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }.take(24)
 
-    private fun ts(ms: Long): String {
+    fun ts(ms: Long): String {
         val f = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
         f.timeZone = TimeZone.getTimeZone("UTC")
         return f.format(Date(ms))
@@ -177,49 +271,81 @@ object Fs {
         else -> pkg
     }
 
-    /** Queue a message (kept on the phone until Firebase accepts it), then try to send all. */
-    /** ticket: a ticket id to write to (a new ticket for the same person); empty = the person's ticket. */
-    fun add(c: Context, sender: String, text: String, pkg: String, at: Long, ticket: String = "", prev: String = "", prevAbout: String = "") {
+    private const val QUEUE_MAX = 5000
+    private val queueLock = Any()
+    private val flushLock = Any()
+
+    /**
+     * Saves messages on the phone until Firebase accepts them. Only the phone's own storage is touched, so it never waits.
+     * ticket: a ticket id to write to (a new ticket for the same person); empty = the person's ticket.
+     * keep: the user opened this himself, so the app never archives the ticket by itself. phone: saved on the ticket too.
+     */
+    fun enqueue(c: Context, items: List<JSONObject>) {
+        if (items.isEmpty()) return
+        var left = 0
+        synchronized(queueLock) {
+            val arr = JSONArray(prefs(c).getString("queue", "[]"))
+            items.forEach { arr.put(it) }
+            val keep = JSONArray()
+            for (i in maxOf(0, arr.length() - QUEUE_MAX) until arr.length()) keep.put(arr.get(i))
+            prefs(c).edit().putString("queue", keep.toString()).commit()
+            left = arr.length()
+        }
+        // long before anything is dropped the user hears about it, once a day
+        if (left > QUEUE_MAX * 7 / 10 && System.currentTimeMillis() - prefs(c).getLong("queueWarned", 0) > 86_400_000L) {
+            prefs(c).edit().putLong("queueWarned", System.currentTimeMillis()).apply()
+            Notify.show(c, "הודעות מחכות בטלפון", "$left הודעות עוד לא נשמרו בענן. צריך לפתוח את האפליקציה כשיש אינטרנט.", 5801)
+        }
+    }
+
+    fun item(sender: String, text: String, pkg: String, at: Long, ticket: String = "", prev: String = "", prevAbout: String = "",
+             keep: Boolean = false, phone: String = ""): JSONObject {
         val item = JSONObject().put("sender", sender).put("text", text).put("pkg", pkg).put("at", at)
             .put("id", sha("$pkg|$sender|$text|$at"))
         if (ticket.isNotEmpty()) item.put("ticket", ticket)
         if (prev.isNotEmpty()) item.put("prev", prev).put("prevAbout", prevAbout)
-        synchronized(this) {
-            val arr = JSONArray(prefs(c).getString("queue", "[]"))
-            arr.put(item)
-            val keep = JSONArray()
-            val start = if (arr.length() > 300) arr.length() - 300 else 0
-            for (i in start until arr.length()) keep.put(arr.get(i))
-            prefs(c).edit().putString("queue", keep.toString()).apply()
-        }
+        if (keep) item.put("keep", true)
+        if (phone.isNotEmpty()) item.put("phone", phone)
+        return item
+    }
+
+    /** Queue a message, then try to send all. */
+    fun add(c: Context, sender: String, text: String, pkg: String, at: Long, ticket: String = "", prev: String = "", prevAbout: String = "",
+            keep: Boolean = false, phone: String = "") {
+        enqueue(c, listOf(item(sender, text, pkg, at, ticket, prev, prevAbout, keep, phone)))
         flush(c)
     }
 
-    fun pending(c: Context): Int = JSONArray(prefs(c).getString("queue", "[]")).length()
+    fun pending(c: Context): Int = synchronized(queueLock) { JSONArray(prefs(c).getString("queue", "[]")).length() }
 
     /** Send queued messages. Each one: a new message document plus its person's ticket, in one write. */
-    @Synchronized
-    fun flush(c: Context) {
+    fun flush(c: Context) = synchronized(flushLock) {
+        val gone = HashSet<String>()
+        var sent = 0
+        var failed = false
         try {
-            val arr = JSONArray(prefs(c).getString("queue", "[]"))
-            if (arr.length() == 0) return
-            val tok = token(c) ?: return
-            val left = JSONArray()
-            var sent = 0
+            val arr = synchronized(queueLock) { JSONArray(prefs(c).getString("queue", "[]")) }
+            if (arr.length() == 0) return@synchronized
+            val tok = token(c) ?: return@synchronized
             for (i in 0 until arr.length()) {
                 val m = arr.getJSONObject(i)
                 val code = commit(c, tok, m)
-                when {
-                    code in 200..299 -> sent++
-                    code == 409 -> {}
-                    else -> left.put(m)
-                }
+                if (code in 200..299) { sent++; gone.add(m.optString("id")) } else if (code == 409) gone.add(m.optString("id"))
             }
-            prefs(c).edit().putString("queue", left.toString()).apply()
-            if (sent > 0) dropIndex()
-            lastStatus = if (left.length() == 0) "נשלח ל-Firebase ($sent)" else "ממתינות ${left.length()} (לא התקבל עדיין)"
-        } catch (e: Exception) {
-            lastStatus = "אין חיבור כרגע, ההודעות שמורות בטלפון"
+        } catch (e: Exception) { failed = true
+        } finally {
+            // only what was accepted leaves the phone; what was added meanwhile stays
+            if (gone.isNotEmpty()) synchronized(queueLock) {
+                val now = JSONArray(prefs(c).getString("queue", "[]")); val left = JSONArray()
+                for (i in 0 until now.length()) if (now.getJSONObject(i).optString("id") !in gone) left.put(now.get(i))
+                prefs(c).edit().putString("queue", left.toString()).commit()
+            }
+        }
+        val left = pending(c)
+        lastStatus = when {
+            failed -> "אין חיבור כרגע, ההודעות שמורות בטלפון"
+            left == 0 -> "נשלח ל-Firebase ($sent)"
+            else -> "ממתינות $left (לא התקבל עדיין)"
         }
     }
 
@@ -231,6 +357,7 @@ object Fs {
     /** Older versions saved "חדשה". */
     fun normStatus(s: String) = when (s) { "", "חדשה" -> "new"; else -> if (STATUSES.any { it.first == s }) s else "new" }
 
+    private fun no() = JSONObject().put("booleanValue", false)
     private fun hhmm(ms: Long) = SimpleDateFormat("HH:mm", Locale.US).format(Date(ms))
 
     /** The ticket's current status, or null when there is no such ticket. */
@@ -247,7 +374,8 @@ object Fs {
         val at = m.getLong("at")
         val pkg = m.getString("pkg")
         val source = labelOf(pkg)
-        val ticketId = m.optString("ticket").ifEmpty { idFor(c, sender) }
+        // the list of tickets can't be read now: the message waits, so it never opens a second ticket for the same person
+        val ticketId = m.optString("ticket").ifEmpty { idOrNull(c, sender) ?: return 503 }
         val old = statusOf(tok, ticketId)
         // a new message: a closed ticket opens again; a ticket waiting on the resident goes back to work
         val (status, note) = when (old) {
@@ -269,6 +397,9 @@ object Fs {
             ticketFields.put("prev", str(m.getString("prev"))).put("prevAbout", str(m.optString("prevAbout"))); mask.put("prev").put("prevAbout")
         }
         if (note.isNotEmpty()) { ticketFields.put("note", str(note)); mask.put("note") }
+        // a ticket that opens again comes back from the archive to the main list
+        if (old == "closed") { ticketFields.put("archived", no()).put("autoArch", no()); mask.put("archived").put("autoArch") }
+        if (m.optString("phone").isNotEmpty()) { ticketFields.put("phone", str(m.getString("phone"))); mask.put("phone") }
         val writes = JSONArray()
             .put(JSONObject()
                 .put("update", JSONObject().put("name", "$DB/messages/${m.getString("id")}").put("fields", msgFields))
@@ -282,7 +413,12 @@ object Fs {
                         JSONObject().put("values", JSONArray().put(str(kindOf(pkg))))))))
         val log = if (note.isEmpty()) emptyList() else listOf(logWrite(ticketId, sha("auto|${m.getString("id")}"), "status", "סטטוס: ${ONE[old]} ← ${ONE[status]} ($note)", at))
         val r = commitWith(writes, log, tok)
+        if (r.code in 200..299 || r.code == 409 || r.body.contains("FAILED_PRECONDITION")) {
+            if (m.optBoolean("keep")) Archive.protect(c, ticketId)
+        }
         if (r.code in 200..299) {
+            if (old == "closed") Archive.reopened(c, ticketId)
+            touch(ticketId, if (m.has("ticket")) null else sender, status, m.optString("phone"), ts(at))
             if (note.isNotEmpty() || pkg == "callrec") Journal.mark(c, ticketId)
             if (kindOf(pkg) == "wa") Journal.extend(c, ticketId)
         }
@@ -305,7 +441,9 @@ object Fs {
         /** Moved to the archive by the app itself (friendly chat, family), not yet looked at by the user. */
         val autoArch: Boolean = false,
         /** "מצב עכשיו": where the ticket stands, written by the AI from the journal, or by the user (then the AI leaves it alone). */
-        val now: String = "", val nowAt: Long = 0, val nowManual: Boolean = false
+        val now: String = "", val nowAt: Long = 0, val nowManual: Boolean = false,
+        /** When it went to a department, and to whom there (for the reminder). 0 = from before this was kept. */
+        val deptAt: Long = 0, val deptId: String = "", val deptName: String = "", val deptWho: String = "", val deptPhone: String = ""
     ) {
         /** Hours since anything moved on this ticket. */
         fun hours(): Long = try {
@@ -326,11 +464,63 @@ object Fs {
         }
         return Ticket(d.getString("name").substringAfterLast('/'), s("name"), s("lastText").substringBefore("\n[תמלול]").substringBefore("\n[הקלטה]"), s("source"), n("count"),
             f.optJSONObject("updatedAt")?.optString("timestampValue") ?: "", normStatus(s("status")), s("div"), s("dep"),
-            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"), b("autoArch"), s("now"), n("nowAt"), b("nowManual"))
+            s("summary"), b("urgent"), s("phone"), arr("aliases"), s("note"), n("sumCount"), arr("srcs"), b("divManual"), n("calls"), b("solved"), s("prev"), s("prevAbout"), b("archived"), s("closeReason"), b("autoArch"), s("now"), n("nowAt"), b("nowManual"),
+            n("deptAt"), s("deptId"), s("deptName"), s("deptWho"), s("deptPhone"))
     }
 
-    /** Tickets, the latest first. Null when Firebase can't be read. */
-    fun tickets(c: Context): List<Ticket>? = page(c, 600, 0)
+    // The list is read whole once an hour. In between only the tickets this app itself changed are read again,
+    // so an open screen and the sheet's sync hardly use the daily free quota.
+    private const val LIST_LIVE = 60 * 60_000L
+    private val listLock = Any()
+    private var listAt = 0L
+    private var list: List<Ticket>? = null
+    /** Tickets that changed since they were last read, each with the change's number. */
+    private val dirty = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val changes = java.util.concurrent.atomic.AtomicLong()
+
+    /** This ticket changed: it is read again the next time the list is asked for. [name]: also keeps the index of names right. */
+    private fun touch(id: String, name: String? = null, status: String? = null, phone: String? = null, updated: String = "") {
+        dirty[id] = changes.incrementAndGet()
+        val now = index ?: return
+        val map = HashMap(now.second)
+        val old = map.values.firstOrNull { it.id == id }
+        if (old == null && (name == null || status == null)) { index = null; return }
+        val x = Idx(id, old?.name ?: name!!, status ?: old!!.status, phone?.takeIf { it.isNotEmpty() } ?: old?.phone ?: "", updated.ifEmpty { old?.updated ?: "" })
+        for (k in map.filterValues { it.id == id }.keys) map[k] = x
+        if (name != null) map[WaListener.clean(name)] = x
+        // a ticket that closed may leave another open ticket of the same person behind it: then the names are read again
+        val behind = status == "closed" && (list?.any { it.id != id && it.status != "closed" && WaListener.clean(it.name) == WaListener.clean(x.name) } ?: true)
+        index = if (behind) null else now.first to map
+    }
+
+    /** Tickets, the latest first. Null when Firebase can't be read. [whole]: read everything again now. */
+    fun tickets(c: Context, whole: Boolean = false): List<Ticket>? = synchronized(listLock) {
+        val have = list
+        if (whole || have == null || System.currentTimeMillis() - listAt > LIST_LIVE || dirty.size > 150) {
+            val before = HashMap(dirty)
+            val t = page(c, 600, 0) ?: return@synchronized null
+            for ((k, v) in before) dirty.remove(k, v)
+            list = t; listAt = System.currentTimeMillis()
+            return@synchronized t
+        }
+        if (dirty.isEmpty()) return@synchronized have
+        try {
+            val before = HashMap(dirty)
+            val tok = token(c) ?: return@synchronized null
+            val names = JSONArray(); before.keys.forEach { names.put("$DB/tickets/$it") }
+            val r = http("POST", "$ROOTURL:batchGet", JSONObject().put("documents", names).toString(), tok)
+            if (r.code !in 200..299) { if (r.code == 403 || r.code == 400) list = null; return@synchronized null }
+            val arr = JSONArray(r.body); val fresh = ArrayList<Ticket>()
+            for (i in 0 until arr.length()) arr.getJSONObject(i).optJSONObject("found")?.let { fresh.add(parseTicket(it)) }
+            val out = (have.filter { it.id !in before } + fresh).sortedByDescending { it.updated }
+            for ((k, v) in before) dirty.remove(k, v)
+            list = out
+            out
+        } catch (e: Exception) { null }
+    }
+
+    /** Another account: nothing that was read before belongs to it. */
+    private fun forgetAll() = synchronized(listLock) { list = null; listAt = 0; dirty.clear(); index = null; tasksRead = null; followRead = null }
 
     /** One page of tickets, the latest first. */
     private fun page(c: Context, limit: Int, offset: Int): List<Ticket>? {
@@ -381,9 +571,15 @@ object Fs {
     } catch (e: Exception) { true }
 
     /** Changes some fields of a ticket. Values: String, Boolean, Long/Int. Setting "status" also counts as movement. */
-    fun updateTicket(c: Context, id: String, values: Map<String, Any>, mark: Boolean = true): Boolean = try {
+    fun updateTicket(c: Context, id: String, given: Map<String, Any>, mark: Boolean = true): Boolean = try {
         val tok = token(c) ?: throw RuntimeException()
-        val lines = changeLines(c, id, values)
+        val lines = changeLines(c, id, given)
+        val values = HashMap(given)
+        val to = given["status"]?.toString()
+        // open again, from wherever: out of the archive
+        if (to != null && to != "closed") { values.putIfAbsent("archived", false); values.putIfAbsent("autoArch", false) }
+        // with a department from now on: the days until the reminder are counted from here
+        if (to == "dept" && "deptAt" !in given) { values["deptAt"] = System.currentTimeMillis(); for (k in listOf("deptId", "deptName", "deptWho", "deptPhone")) values[k] = "" }
         val fields = JSONObject(); val mask = JSONArray()
         for ((k, v) in values) {
             fields.put(k, when (v) {
@@ -401,7 +597,11 @@ object Fs {
             .put("currentDocument", JSONObject().put("exists", true))
         val writes = JSONArray().put(w)
         val ok = commitWith(writes, lines.map { (kind, line) -> logWrite(id, newId(), kind, line, System.currentTimeMillis()) }, tok).code in 200..299
-        if (ok) { dropIndex(); if (lines.isNotEmpty() && mark) Journal.mark(c, id) }
+        if (ok) {
+            touch(id, null, to, given["phone"]?.toString())
+            if (to != null && to != "closed") Archive.reopened(c, id)
+            if (lines.isNotEmpty() && mark) Journal.mark(c, id)
+        }
         ok
     } catch (e: Exception) { false }
 
@@ -470,7 +670,7 @@ object Fs {
                         .put("now", str(text.take(400))).put("nowAt", JSONObject().put("integerValue", System.currentTimeMillis().toString()))))
                     .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("now").put("nowAt")))
                     .put("currentDocument", JSONObject().put("updateTime", d.getString("updateTime")))
-                http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
+                (http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299).also { if (it) touch(id) }
             }
         }
     } catch (e: Exception) { false }
@@ -489,7 +689,7 @@ object Fs {
         val tok = token(c) ?: throw RuntimeException()
         val w = JSONObject().put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", fields))
         val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
-        if (ok) dropIndex()
+        if (ok) { touch(id); dropIndex() }
         ok
     } catch (e: Exception) { false }
 
@@ -528,18 +728,20 @@ object Fs {
     @Volatile private var index: Pair<Long, Map<String, Idx>>? = null
     fun dropIndex() { index = null }
 
-    /** Every name and alias of every ticket (cached for two minutes). Empty when Firebase can't be read. */
-    fun index(c: Context): Map<String, Idx> {
-        index?.let { if (System.currentTimeMillis() - it.first < 120_000) return it.second }
+    fun index(c: Context): Map<String, Idx> = indexOrNull(c) ?: emptyMap()
+
+    /** Every name and alias of every ticket (cached for half an hour, kept right by the app's own changes). Null when Firebase can't be read. */
+    fun indexOrNull(c: Context): Map<String, Idx>? {
+        index?.let { if (System.currentTimeMillis() - it.first < 30 * 60_000) return it.second }
         return try {
-            val tok = token(c) ?: return emptyMap()
+            val tok = token(c) ?: return null
             val sel = JSONArray()
             for (k in listOf("name", "aliases", "status", "phone", "updatedAt")) sel.put(JSONObject().put("fieldPath", k))
             val q = JSONObject().put("structuredQuery", JSONObject()
                 .put("from", JSONArray().put(JSONObject().put("collectionId", "tickets")))
                 .put("select", JSONObject().put("fields", sel)).put("limit", 2000))
             val r = http("POST", "$BASE:runQuery", q.toString(), tok)
-            if (r.code !in 200..299) return emptyMap()
+            if (r.code !in 200..299) return null
             val out = HashMap<String, Idx>()
             val arr = JSONArray(r.body)
             for (i in 0 until arr.length()) {
@@ -559,11 +761,13 @@ object Fs {
             }
             index = System.currentTimeMillis() to out
             out
-        } catch (e: Exception) { emptyMap() }
+        } catch (e: Exception) { null }
     }
 
     /** The ticket a sender's messages go to: a ticket named so, or merged under another name; else a new one. */
     fun idFor(c: Context, sender: String): String = index(c)[WaListener.clean(sender)]?.id ?: sha(sender)
+    /** The same, or null when the tickets can't be read now and it is not known whether this person has one. */
+    private fun idOrNull(c: Context, sender: String): String? = indexOrNull(c)?.let { it[WaListener.clean(sender)]?.id ?: sha(sender) }
 
     fun allTicketNames(c: Context): Set<String> = index(c).keys
 
@@ -721,7 +925,8 @@ object Fs {
         lastShareError = ""
         return try {
             var tok = token(c) ?: run { lastShareError = lastStatus; return -1 }
-            val ticketId = idFor(c, person)
+            val ticketId = idOrNull(c, person) ?: run { lastShareError = "אין חיבור כרגע"; return -1 }
+            val old = statusOf(tok, ticketId)
             var added = 0
             // one write per document: drop repeats of the same message
             val seen = HashSet<String>()
@@ -768,13 +973,21 @@ object Fs {
                 val tf = JSONObject()
                     .put("name", str(person)).put("lastText", str(last.text.take(2000)))
                     .put("updatedAt", JSONObject().put("timestampValue", ts(last.at)))
+                val mask = JSONArray().put("name").put("lastText").put("updatedAt")
+                // new words shared into a closed ticket open it again
+                val again = old == "closed" && added > 0
+                if (again) {
+                    tf.put("status", str("new")).put("archived", no()).put("autoArch", no()).put("note", str("נפתחה שוב כי שיתפת אליה הודעות"))
+                    mask.put("status").put("archived").put("autoArch").put("note")
+                }
                 val w = JSONObject()
                     .put("update", JSONObject().put("name", "$DB/tickets/$ticketId").put("fields", tf))
-                    .put("updateMask", JSONObject().put("fieldPaths", JSONArray().put("name").put("lastText").put("updatedAt")))
+                    .put("updateMask", JSONObject().put("fieldPaths", mask))
                     .put("updateTransforms", JSONArray().put(JSONObject()
                         .put("fieldPath", "count").put("increment", JSONObject().put("integerValue", added.toString()))))
-                val r = http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok)
+                val r = commitWith(JSONArray().put(w), if (again) listOf(logWrite(ticketId, newId(), "status", "סטטוס: ${ONE["closed"]} ← ${ONE["new"]} (שיתפת אליה הודעות)", System.currentTimeMillis())) else emptyList(), tok)
                 if (r.code !in 200..299) { lastShareError = err(r); return -1 }
+                touch(ticketId); dropIndex(); Archive.protect(c, ticketId); if (again) Archive.reopened(c, ticketId)
             }
             added
         } catch (e: Exception) {
@@ -861,7 +1074,7 @@ object Fs {
                     .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
                         JSONObject().put("values", JSONArray().put(str(kind)))))))
             val r = commitWith(writes, listOfNotNull(autoLine?.let { (line, at) -> logWrite(ticketId, newId(), "status", line, at) }), tok)
-            if (r.code in 200..299) { dropIndex(); if (autoLine != null || kind == "note") Journal.mark(c, ticketId); list.size } else -1
+            if (r.code in 200..299) { touch(ticketId, null, if (autoLine != null) "work" else null); if (autoLine != null || kind == "note") Journal.mark(c, ticketId); list.size } else -1
         } catch (e: Exception) { -1 }
     }
 
@@ -894,16 +1107,14 @@ object Fs {
                         .put(JSONObject().put("fieldPath", "srcs").put("appendMissingElements",
                             JSONObject().put("values", JSONArray().put(str("call")))))))
             val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", writes).toString(), tok).code in 200..299
-            if (ok) Journal.mark(c, t.id)
+            if (ok) { touch(t.id); Journal.mark(c, t.id) }
             ok
         } catch (e: Exception) { false }
     }
 
-    /** A ticket opened by hand (button or voice). Returns its id. */
-    fun newTicket(c: Context, name: String, text: String, pkg: String = "manual"): String {
-        add(c, name, text.ifBlank { "פנייה שנפתחה ידנית" }, pkg, System.currentTimeMillis())
-        return idFor(c, name)
-    }
+    /** A ticket opened by hand (button or voice). The app never archives it by itself. */
+    fun newTicket(c: Context, name: String, text: String, pkg: String = "manual", phone: String = "") =
+        add(c, name, text.ifBlank { "פנייה שנפתחה ידנית" }, pkg, System.currentTimeMillis(), keep = true, phone = phone)
 
     data class Line(val sender: String, val text: String, val at: String, val source: String,
                     val id: String = "", val kind: String = "", val ai: Boolean = false, val edited: Boolean = false, val ref: String = "")
@@ -972,7 +1183,7 @@ object Fs {
                     .put(JSONObject().put("fieldPath", "count").put("increment", JSONObject().put("integerValue", names.size.toString())))))
             .put(JSONObject().put("delete", "$DB/tickets/${from.id}"))
         val ok = commitWith(writes, listOf(logWrite(into.id, newId(), "merge", "אוחדה עם הפנייה של ${from.name}", System.currentTimeMillis())), tok).code in 200..299
-        dropIndex()
+        touch(from.id); touch(into.id); dropIndex()
         if (ok) Journal.mark(c, into.id)
         ok
     } catch (e: Exception) { false }
@@ -988,7 +1199,19 @@ object Fs {
         .put("done", JSONObject().put("booleanValue", t.done)).put("from", str(t.from))
         .put("created", JSONObject().put("timestampValue", t.created.ifEmpty { ts(System.currentTimeMillis()) }))
 
-    fun tasks(c: Context): List<Task>? = try {
+    // read again after half an hour, or after the app itself changed one
+    private const val SMALL_LIVE = 30 * 60_000L
+    @Volatile private var tasksRead: Pair<Long, List<Task>>? = null
+    @Volatile private var followRead: Pair<Long, List<FollowUp>>? = null
+    private val smallChanges = java.util.concurrent.atomic.AtomicLong()
+
+    fun tasks(c: Context): List<Task>? {
+        tasksRead?.let { if (System.currentTimeMillis() - it.first < SMALL_LIVE) return it.second }
+        val n = smallChanges.get()
+        return readTasks(c)?.also { if (smallChanges.get() == n) tasksRead = System.currentTimeMillis() to it }
+    }
+
+    private fun readTasks(c: Context): List<Task>? = try {
         val tok = token(c) ?: throw RuntimeException()
         val out = ArrayList<Task>()
         var pageToken = ""
@@ -1011,12 +1234,12 @@ object Fs {
 
     fun saveTask(c: Context, t: Task): Boolean = try {
         val tok = token(c)
-        tok != null && http("PATCH", "$BASE/tasks/${t.id}", JSONObject().put("fields", taskFields(t)).toString(), tok).code in 200..299
+        (tok != null && http("PATCH", "$BASE/tasks/${t.id}", JSONObject().put("fields", taskFields(t)).toString(), tok).code in 200..299).also { changedSmall() }
     } catch (e: Exception) { false }
 
     fun deleteTask(c: Context, id: String): Boolean = try {
         val tok = token(c)
-        tok != null && http("DELETE", "$BASE/tasks/$id", null, tok).code in 200..299
+        (tok != null && http("DELETE", "$BASE/tasks/$id", null, tok).code in 200..299).also { changedSmall() }
     } catch (e: Exception) { false }
 
     // ---------- follow-ups (in the app only, never in the Sheet) ----------
@@ -1025,7 +1248,15 @@ object Fs {
     data class FollowUp(val id: String, val ticket: String, val name: String, val text: String, val at: Long, val done: Boolean, val created: String,
                         /** The meeting it came from ("mtg:event:begin"), if any. */ val meeting: String = "")
 
-    fun followUps(c: Context): List<FollowUp>? = try {
+    fun followUps(c: Context): List<FollowUp>? {
+        followRead?.let { if (System.currentTimeMillis() - it.first < SMALL_LIVE) return it.second }
+        val n = smallChanges.get()
+        return readFollowUps(c)?.also { if (smallChanges.get() == n) followRead = System.currentTimeMillis() to it }
+    }
+
+    private fun changedSmall() { smallChanges.incrementAndGet(); tasksRead = null; followRead = null }
+
+    private fun readFollowUps(c: Context): List<FollowUp>? = try {
         val tok = token(c) ?: throw RuntimeException()
         val out = ArrayList<FollowUp>()
         var pageToken = ""
@@ -1052,12 +1283,12 @@ object Fs {
         val fields = JSONObject().put("ticket", str(f.ticket)).put("name", str(f.name)).put("text", str(f.text)).put("meeting", str(f.meeting))
             .put("at", JSONObject().put("integerValue", f.at.toString())).put("done", JSONObject().put("booleanValue", f.done))
             .put("created", JSONObject().put("timestampValue", f.created.ifEmpty { ts(System.currentTimeMillis()) }))
-        tok != null && http("PATCH", "$BASE/followups/${f.id}", JSONObject().put("fields", fields).toString(), tok).code in 200..299
+        (tok != null && http("PATCH", "$BASE/followups/${f.id}", JSONObject().put("fields", fields).toString(), tok).code in 200..299).also { changedSmall() }
     } catch (e: Exception) { false }
 
     fun deleteFollowUp(c: Context, id: String): Boolean = try {
         val tok = token(c)
-        tok != null && http("DELETE", "$BASE/followups/$id", null, tok).code in 200..299
+        (tok != null && http("DELETE", "$BASE/followups/$id", null, tok).code in 200..299).also { changedSmall() }
     } catch (e: Exception) { false }
 
     fun nowTs() = ts(System.currentTimeMillis())

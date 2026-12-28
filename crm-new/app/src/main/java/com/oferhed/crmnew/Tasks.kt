@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import java.util.Calendar
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Manager tasks: what a message from the manager becomes, and its priority. */
 object Tasks {
@@ -34,10 +36,40 @@ object Tasks {
         return Fs.Task(Fs.newId(), text.trim(), prio, due, src, false, Fs.nowTs(), from)
     }
 
-    /** A message from the manager (WhatsApp or mail): saved as a task, never as a ticket. */
-    fun fromManager(c: Context, text: String, src: String, from: String) {
-        val t = make(c, text, src, from)
-        if (Fs.saveTask(c, t) && t.prio == "urgent") Notify.show(c, "משימה דחופה מ$from", t.text, t.id.hashCode())
+    private fun queue(c: Context) = c.getSharedPreferences("crmnew_tasks", Context.MODE_PRIVATE)
+    private val queueLock = Any()
+    private val sending = java.util.concurrent.locks.ReentrantLock()
+    private fun waiting(c: Context) = try { JSONArray(queue(c).getString("queue", "[]")) } catch (_: Exception) { JSONArray() }
+    private fun change(c: Context, f: (List<JSONObject>) -> List<JSONObject>) = synchronized(queueLock) {
+        val a = waiting(c)
+        queue(c).edit().putString("queue", JSONArray(f((0 until a.length()).map { a.getJSONObject(it) })).toString()).commit() }
+
+    /**
+     * A message from the manager (WhatsApp or mail): saved as a task, never as a ticket. It is kept on the phone first,
+     * and stays there until Firebase has it. WhatsApp posts old messages again; each becomes a task once.
+     */
+    fun fromManager(c: Context, text: String, src: String, from: String, at: Long = System.currentTimeMillis()) {
+        val key = "mgr|$src|${text.trim()}|$at"
+        if (!Filter.firstTime(c, key)) return
+        change(c) { it + JSONObject().put("id", Fs.sha(key)).put("text", text).put("src", src).put("from", from).put("at", at) }
+        flush(c)
+    }
+
+    /** Sends the manager's tasks that wait on the phone. Off the main thread; one at a time. */
+    fun flush(c: Context) {
+        if (!sending.tryLock()) return
+        try {
+            val tried = HashSet<String>()
+            while (true) {
+                val a = waiting(c)
+                val o = (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("id") !in tried } ?: return
+                val id = o.getString("id"); tried.add(id)
+                val t = make(c, o.getString("text"), o.getString("src"), o.getString("from")).copy(id = id, created = Fs.ts(o.getLong("at")))
+                if (!Fs.saveTask(c, t)) continue
+                change(c) { l -> l.filter { it.optString("id") != id } }
+                if (t.prio == "urgent") Notify.show(c, "משימה דחופה מ${t.from}", t.text, t.id.hashCode())
+            }
+        } finally { sending.unlock() }
     }
 }
 
@@ -54,11 +86,11 @@ object Notify {
             nm.createNotificationChannel(NotificationChannel(CH, "משימות ותזכורות", NotificationManager.IMPORTANCE_HIGH))
     }
 
-    fun show(c: Context, title: String, text: String, id: Int, ticketId: String = "") {
+    fun show(c: Context, title: String, text: String, id: Int, ticketId: String = "", action: String = "") {
         try {
             channel(c)
             val open = Intent(c, if (ticketId.isEmpty()) MainActivity::class.java else TicketActivity::class.java)
-                .putExtra("id", ticketId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("id", ticketId).putExtra("action", action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             val pi = PendingIntent.getActivity(c, id, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val n = Notification.Builder(c, CH).setSmallIcon(R.drawable.ic_app).setContentTitle(title).setContentText(text)
                 .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(pi).setAutoCancel(true).build()

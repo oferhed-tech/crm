@@ -94,6 +94,7 @@
         </activity>
 
         <receiver android:name=".FilterAlarm" android:exported="false" />
+        <receiver android:name=".HourlyAlarm" android:exported="false" />
         <receiver android:name=".JournalAlarm" android:exported="false" />
 
         <service

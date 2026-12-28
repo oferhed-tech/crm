@@ -201,7 +201,7 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() {
-        super.onResume(); running = true; tick()
+        super.onResume(); running = true; Hourly.arm(applicationContext); tick()
         Undo.showPending(this) { refresh() }
         if (tab == "tasks") loadTasks() else Thread { Fs.followUps(this)?.let { FollowUps.rescheduleAll(this, it) } }.start()
     }
@@ -273,37 +273,57 @@ class MainActivity : Activity() {
         Style.paint(warn, resources.displayMetrics.density)
     }
 
+    private val loading = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var loadAgain = false
+    private val heavy = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Reads and shows the list. One reading at a time: a call meanwhile makes it read once more. */
     private fun refresh() {
+        loadAgain = true
         Thread {
-            Fs.flush(this)
-            try { Filter.process(this) } catch (_: Exception) {}
-            val unclear = Filter.unclear(this)
-            val waitingN = Filter.waitingCount(this)
-            val t = Fs.tickets(this)
-            val pend = Fs.pending(this)
-            ui.post {
-                showUnclear(unclear, waitingN)
-                if (t != null) all = t
-                val waiting = all.count { (it.status == "new" || it.status == "work") && !it.archived }
-                big1.text = "$waiting אנשים מחכים"
-                big2.text = "${all.count { it.status != "closed" && !it.archived }} פניות פתוחות"
-                unclearBtn.text = "לא ברור · ${unclear.size}"
-                footer.text = listOf(Fs.lastStatus, if (pend > 0) "ממתינות בטלפון: $pend" else "",
-                    if (SheetSync.on(this)) SheetSync.lastNote else "", ScreenReader.lastNote).filter { it.isNotBlank() }.joinToString(" · ")
-                if (t == null && all.isEmpty()) { list.removeAllViews(); list.addView(text(14f, color = Style.T.muted).apply { this.text = "אין חיבור כרגע." }) }
-                else render()
-            }
-            if (t != null) {
-                try { Enricher.sweepOnce(this, t) } catch (_: Exception) {}
-                try { Enricher.step(this, t) } catch (_: Exception) {}
-                try { SheetSync.maybe(this) } catch (_: Exception) {}
-                try { if (Fs.isUsers(this)) UserSheet.sync(this) } catch (_: Exception) {}
-                try { if (Filter.familySweep(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
-                try { if (Enricher.sweepFriendly(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
-                try { CallRecs.scan(this) } catch (_: Exception) {}
-                try { if (Archive.step(this, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
+            while (loadAgain) {
+                if (!loading.compareAndSet(false, true)) return@Thread
+                try { loadAgain = false; readList() } catch (_: Exception) {} finally { loading.set(false) }
             }
         }.start()
+    }
+
+    private fun readList() {
+        // what is on the phone shows at once, also without a connection
+        val unclear = Filter.unclear(this)
+        val waitingN = Filter.waitingCount(this)
+        ui.post { showUnclear(unclear, waitingN) }
+        Fs.flush(this)
+        val t = Fs.tickets(this)
+        val pend = Fs.pending(this)
+        ui.post {
+            if (t != null) all = t
+            val waiting = all.count { (it.status == "new" || it.status == "work") && !it.archived }
+            big1.text = "$waiting אנשים מחכים"
+            big2.text = "${all.count { it.status != "closed" && !it.archived }} פניות פתוחות"
+            footer.text = listOf(Fs.lastStatus, if (pend > 0) "ממתינות בטלפון: $pend" else "",
+                if (SheetSync.on(this)) SheetSync.lastNote else "", ScreenReader.lastNote).filter { it.isNotBlank() }.joinToString(" · ")
+            if (t == null && all.isEmpty()) { list.removeAllViews(); list.addView(text(14f, color = Style.T.muted).apply { this.text = "אין חיבור כרגע." }) }
+            else render()
+        }
+        // the slow work (the AI, the sheet, the archive) runs next to it and never holds the list
+        if (heavy.compareAndSet(false, true)) Thread { try { work(t) } finally { heavy.set(false) } }.start()
+    }
+
+    private fun work(t: List<Fs.Ticket>?) {
+        val app = applicationContext
+        try { Filter.process(app) } catch (_: Exception) {}
+        try { Tasks.flush(app) } catch (_: Exception) {}
+        if (t == null) return
+        try { Enricher.sweepOnce(app, t) } catch (_: Exception) {}
+        try { Enricher.step(app, t) } catch (_: Exception) {}
+        try { SheetSync.maybe(app) } catch (_: Exception) {}
+        try { if (Fs.isUsers(app)) UserSheet.sync(app) } catch (_: Exception) {}
+        try { if (Filter.familySweep(app, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
+        try { if (Enricher.sweepFriendly(app, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
+        try { CallRecs.scan(app) } catch (_: Exception) {}
+        try { if (Archive.step(app, t) > 0) ui.post { refresh() } } catch (_: Exception) {}
+        try { DeptRemind.check(app, t) } catch (_: Exception) {}
     }
 
     /** The tickets of the chosen status, after the search: urgent first, then the longest waiting. */
@@ -480,10 +500,7 @@ class MainActivity : Activity() {
             .setPositiveButton("פתיחה") { _, _ ->
                 val n = name.text.toString().trim(); if (n.isEmpty()) return@setPositiveButton
                 Thread {
-                    val id = Fs.newTicket(this, n, what.text.toString().trim())
-                    Fs.dropIndex()
-                    val p = phone.text.toString().trim()
-                    if (p.isNotEmpty()) { Thread.sleep(1500); Fs.updateTicket(this, Fs.idFor(this, n), mapOf("phone" to p)) }
+                    Fs.newTicket(this, n, what.text.toString().trim(), phone = phone.text.toString().trim())
                     ui.post { status = "new"; refresh() }
                 }.start()
             }.setNegativeButton("ביטול", null).show()
@@ -500,7 +517,7 @@ class MainActivity : Activity() {
                 3 -> Report.pick(this)
                 4 -> Export.tickets(this, shown(), if (query.isNotEmpty()) "חיפוש" else Fs.STATUSES.firstOrNull { it.first == status }?.second ?: "")
                 5 -> if (!SheetSync.on(this)) Toast.makeText(this, "אין עדיין חלון לגיליון. מגדירים בהגדרות.", Toast.LENGTH_LONG).show()
-                     else Thread { SheetSync.sync(this); ui.post { Toast.makeText(this, SheetSync.lastNote, Toast.LENGTH_LONG).show(); refresh() } }.start()
+                     else Thread { SheetSync.sync(this, whole = true); ui.post { Toast.makeText(this, SheetSync.lastNote, Toast.LENGTH_LONG).show(); refresh() } }.start()
                 6 -> startActivity(Intent(this, WizardActivity::class.java))
             }
         }.show()
@@ -1066,29 +1083,33 @@ class MainActivity : Activity() {
 
     private fun showUnclear(items: List<Filter.Pending>, waitingN: Int) {
         unclearBox.removeAllViews()
+        val rejected = items.count { it.state == "rejected" }; val open = items.size - rejected
+        unclearBtn.text = "לא ברור · $open" + (if (rejected > 0) " (ועוד $rejected נפסלו)" else "")
         if (status != "new") return
         if (waitingN > 0) unclearBox.addView(text(12f, color = Style.T.muted).apply {
             this.text = "$waitingN שיחות מחכות ${Filter.quietMin(this@MainActivity)} דקות שקט לפני שנבדק אם זו פנייה"
             setPadding(0, 0, 0, dp(6))
         })
         if (items.isEmpty()) return
-        unclearBox.addView(text(15f, true).apply { this.text = "לא ברור אם זו פנייה (${items.size})"; setPadding(0, dp(4), 0, dp(4)) })
-        for (p in items) {
+        if (open > 0) unclearBox.addView(text(15f, true).apply { this.text = "לא ברור אם זו פנייה ($open)"; setPadding(0, dp(4), 0, dp(4)) })
+        for ((i, p) in items.withIndex()) {
+            if (i == open) unclearBox.addView(text(13.5f, true, Style.T.muted).apply { this.text = "נפסלו: לא נמצאה בהן בקשה ($rejected). נמחקות אחרי יומיים."; setPadding(0, dp(8), 0, dp(4)) })
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(Style.T.soft) }
+                if (p.state == "rejected") alpha = 0.75f
             }
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            col.addView(text(14f, true).apply { this.text = p.sender })
+            col.addView(text(14f, true).apply { this.text = (if (p.state == "rejected") "נפסלה · " else "") + p.sender })
             col.addView(text(13f).apply { this.text = p.msgs.joinToString(" · ") { it.first }; maxLines = 2 })
             if (p.why.isNotEmpty()) col.addView(text(11f, color = Style.T.warn).apply { this.text = p.why; maxLines = 2 })
             row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(Button(this).apply {
-                this.text = "✓"; setOnClickListener { Thread { Filter.accept(this@MainActivity, p.sender) }.start(); unclearBox.removeView(row) }
+                this.text = "✓"; setOnClickListener { unclearBox.removeView(row); Thread { try { Filter.accept(applicationContext, p.sender) } catch (_: Exception) {}; ui.post { refresh() } }.start() }
             }, LinearLayout.LayoutParams(dp(52), dp(44)))
             row.addView(Button(this).apply {
-                this.text = "✗"; setOnClickListener { Filter.dismiss(this@MainActivity, p.sender); unclearBox.removeView(row) }
+                this.text = "✗"; setOnClickListener { unclearBox.removeView(row); Thread { try { Filter.dismiss(applicationContext, p.sender) } catch (_: Exception) {}; ui.post { refresh() } }.start() }
             }, LinearLayout.LayoutParams(dp(52), dp(44)))
             unclearBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
@@ -1199,6 +1220,17 @@ class MainActivity : Activity() {
         inner.addView(qm)
         inner.addView(btn("שמירה") { Filter.setQuietMin(this, qm.text.toString().toIntOrNull() ?: 3); saved() })
 
+        inner.addView(h("מה קרה להודעות האחרונות בוואטסאפ"))
+        val waLines = WaLog.lines(this)
+        val waBox = small(if (waLines.isEmpty()) "עוד לא נרשמה הודעה מאז העדכון." else waLines.take(5).joinToString("\n"))
+        inner.addView(waBox)
+        if (waLines.size > 5) inner.addView(btn("להציג את כל ${waLines.size} האחרונות") { waBox.text = waLines.joinToString("\n") })
+
+        inner.addView(h("בדיקת צ'אט פתוח"))
+        inner.addView(small("כשזה פעיל, ופותחים צ'אט של אדם שאין לו פנייה פתוחה, האפליקציה בודקת את ההודעות שהוא כתב ב-24 השעות האחרונות. אם נראית בקשה, היא מחכה ב\"לא ברור\" ולא נפתחת לבד. לא נבדקים: קבוצות, משפחה וחברים, המנהל, והודעות שלך. חשוב לדעת: גם שיחות פרטיות של מי שלא ברשימת המשפחה יישלחו לבינה המלאכותית, אחרי הסתרת פרטים מזהים. עם מפתח חינמי של Gemini, גוגל רשאית להשתמש בתוכן לשיפור המוצרים שלה."))
+        inner.addView(Switch(this).apply { text = "לבדוק גם צ'אטים פתוחים"; isChecked = Filter.openChat(this@MainActivity); setPadding(0, dp(6), 0, 0)
+            setOnCheckedChangeListener { _, on -> Filter.setOpenChat(this@MainActivity, on) } })
+
         inner.addView(h("פנייה שנסגרה"))
         inner.addView(small("אם התושב כותב שוב בתוך מספר הימים הזה על אותו נושא, הפנייה נפתחת מחדש. נושא אחר, או אחרי הזמן הזה, פותח פנייה חדשה עם קישור לקודמת."))
         val rd = edit("ימים", Filter.reopenDays(this).toString(), InputType.TYPE_CLASS_NUMBER)
@@ -1226,19 +1258,30 @@ class MainActivity : Activity() {
         inner.addView(styles)
 
         inner.addView(h("בינה מלאכותית"))
-        inner.addView(small("המפתחות נשמרים רק בטלפון. לפני כל שליחה מוסתרים ת\"ז, טלפונים, מיילים וכתובות, ושם התושב לא נשלח."))
+        inner.addView(small("המפתחות נשמרים רק בטלפון. לפני כל שליחה מוסתרים ת\"ז, טלפונים, מיילים וכתובות, והשם שבו התושב שמור בטלפון מוחלף ב\"התושב\". שם אחר שנכתב בתוך ההודעה עצמה עלול להישלח."))
         val gk = edit(if (Ai.geminiKey(this).isBlank()) "מפתח Gemini" else "יש מפתח Gemini שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val ck = edit(if (Ai.claudeKey(this).isBlank()) "מפתח Claude (לא חובה)" else "יש מפתח Claude שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val xk = edit(if (Ai.gptKey(this).isBlank()) "מפתח GPT של OpenAI (לא חובה)" else "יש מפתח GPT שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         val xm = edit("דגם GPT (ברירת מחדל: gpt-4o-mini)", if (Ai.gptKey(this).isBlank()) "" else Ai.gptModel(this))
-        inner.addView(gk); inner.addView(ck); inner.addView(xk); inner.addView(xm)
-        val keyStatus = text(13f).apply { setPadding(0, dp(4), 0, dp(4)) }
+        val pk = edit(if (Ai.paidKey(this).isBlank()) "מפתח Gemini בתשלום (לא חובה)" else "יש מפתח Gemini בתשלום שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        inner.addView(gk); inner.addView(pk)
+        inner.addView(small("בלי מפתח בתשלום האפליקציה עובדת עם החינמי. עם מפתח בתשלום היא משתמשת בו קודם, ואם נגמרה היתרה היא חוזרת לבד לחינמי. את המפתח בתשלום צריך ליצור בפרויקט נפרד בגוגל, אחרת כשנגמרת היתרה גם החינמי נעצר."))
+        if (Ai.paidKey(this).isNotBlank()) {
+            inner.addView(small("כמה פעמים ביום מותר לשאול את הדגם החזק במפתח בתשלום:"))
+            val cap = edit("100", Ai.strongCap(this).toString(), InputType.TYPE_CLASS_NUMBER)
+            inner.addView(cap)
+            inner.addView(btn("שמירת המגבלה") { Ai.setStrongCap(this, cap.text.toString().toIntOrNull() ?: 100); saved() })
+            inner.addView(btn("הסרת המפתח בתשלום") { Ai.setPaidKey(this, ""); saved(); buildSettings() })
+        }
+        inner.addView(ck); inner.addView(xk); inner.addView(xm)
+        val keyStatus = text(13f).apply { text = Ai.keyLine(this@MainActivity); setPadding(0, dp(4), 0, dp(4)) }
         inner.addView(btn("שמירה ובדיקה") {
             if (gk.text.isNotBlank()) Ai.setGeminiKey(this, gk.text.toString())
+            if (pk.text.isNotBlank()) Ai.setPaidKey(this, pk.text.toString())
             if (ck.text.isNotBlank()) Ai.setClaudeKey(this, ck.text.toString())
             if (xk.text.isNotBlank()) Ai.setGptKey(this, xk.text.toString())
             Ai.setGptModel(this, xm.text.toString())
-            gk.setText(""); ck.setText(""); xk.setText("")
+            gk.setText(""); pk.setText(""); ck.setText(""); xk.setText("")
             keyStatus.text = "בודק..."
             Thread { val r = Ai.test(this); ui.post { keyStatus.text = r } }.start()
         })
@@ -1281,11 +1324,11 @@ class MainActivity : Activity() {
         val su = edit("כתובת ה-Web app של הגיליון", SheetSync.url(this), InputType.TYPE_TEXT_VARIATION_URI)
         val sc = edit("קוד החיבור מלשונית \"חיבור\"", SheetSync.code(this))
         inner.addView(su); inner.addView(sc)
-        val sheetStatus = text(13f).apply { this.text = SheetSync.lastNote }
+        val sheetStatus = text(13f).apply { this.text = SheetSync.status(this@MainActivity) }
         inner.addView(btn("שמירה וסנכרון") {
             SheetSync.set(this, su.text.toString(), sc.text.toString())
             sheetStatus.text = "מסנכרן..."
-            Thread { SheetSync.sync(this); ui.post { sheetStatus.text = SheetSync.lastNote } }.start()
+            Thread { val ok = SheetSync.sync(this, whole = true); ui.post { sheetStatus.text = (if (ok) SheetSync.lastNote + "\n" else "") + SheetSync.status(this) } }.start()
         })
         inner.addView(sheetStatus)
 
@@ -1305,6 +1348,33 @@ class MainActivity : Activity() {
                 .setNegativeButton("ביטול", null).show()
         }, LinearLayout.LayoutParams(0, -2, 1f))
         inner.addView(famRow)
+
+        inner.addView(h("מעבר לטלפון חדש"))
+        if (!Fs.isUsers(this)) {
+            inner.addView(small("הפניות שמורות ב-Firebase, אבל היום רק הטלפון הזה נכנס אליהן. חיבור חשבון גוגל נותן דרך להיכנס לאותה מערכת גם מטלפון חדש. שום דבר לא נמחק ולא עובר מקום, והטלפון הזה ממשיך לעבוד כרגיל."))
+            val linkStatus = text(13f).apply { setPadding(0, dp(4), 0, dp(4)); text = when {
+                Fs.linkWorks(this@MainActivity) -> "✓ מחובר: ${Fs.linkedMail(this@MainActivity)}. בטלפון חדש בוחרים \"כבר יש לי מערכת\"."
+                Fs.linkedMail(this@MainActivity).isNotEmpty() -> "החשבון ${Fs.linkedMail(this@MainActivity)} חובר, אבל עוד לא נבדק שהוא נכנס. כדאי ללחוץ שוב."
+                else -> "עוד לא חובר חשבון" } }
+            inner.addView(btn(if (Fs.linkWorks(this)) "בדיקה או חיבור מחדש" else "חיבור חשבון גוגל") {
+                linkStatus.text = "פותח את החשבונות שבטלפון..."
+                GSignIn.get(this) { id, err ->
+                    if (id == null) { linkStatus.text = err.ifEmpty { "לא נבחר חשבון" }; return@get }
+                    linkStatus.text = "מחבר..."
+                    Thread { val e = Fs.linkGoogle(applicationContext, id); ui.post { linkStatus.text = if (e.isEmpty()) "✓ מחובר: ${Fs.linkedMail(this)}. נבדק שהחשבון נכנס לפניות." else e } }.start()
+                }
+            })
+            inner.addView(linkStatus)
+        }
+        inner.addView(small("קובץ ההגדרות כולל את הפרופיל, המנהל, התיבות, המשפחה והחברים, החיבור לגיליון ומה שג'מיני למד. הוא לא כולל מפתחות של בינה מלאכותית, ואותם מקלידים שוב. יש בו פרטים אישיים, לכן לשמור אותו רק אצלך."))
+        inner.addView(btn("שמירת קובץ הגדרות") {
+            try { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, Backup.NAME), Backup.SAVE) }
+            catch (_: Exception) { Toast.makeText(this, "בחירת המקום לא נפתחה", Toast.LENGTH_SHORT).show() }
+        })
+        inner.addView(btn("שחזור מקובץ הגדרות") {
+            try { startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), Backup.OPEN) }
+            catch (_: Exception) { Toast.makeText(this, "בחירת הקובץ לא נפתחה", Toast.LENGTH_SHORT).show() }
+        })
 
         inner.addView(h("הרשאות"))
         inner.addView(btn("גישה לאנשי הקשר (לפתיחת הצ'אט הנכון)") { requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 21) })
@@ -1375,6 +1445,13 @@ class MainActivity : Activity() {
         if (requestCode == UserSheet.REQ) { UserSheet.onResult(this, data) { Toast.makeText(this, it, Toast.LENGTH_LONG).show(); if (tab == "settings") buildSettings() }; return }
         if (resultCode != RESULT_OK) return
         when (requestCode) {
+            Backup.SAVE -> { val to = data?.data ?: return
+                Thread { val ok = Backup.write(applicationContext, to); ui.post { Toast.makeText(this, if (ok) "קובץ ההגדרות נשמר" else "הקובץ לא נשמר", Toast.LENGTH_LONG).show() } }.start() }
+            Backup.OPEN -> { val from = data?.data ?: return
+                AlertDialog.Builder(this, Style.dialogTheme()).setMessage("ההגדרות שבקובץ יחליפו את ההגדרות שבטלפון הזה. הפניות לא משתנות. להמשיך?")
+                    .setPositiveButton("שחזור") { _, _ -> Thread { val ok = Backup.read(applicationContext, from)
+                        ui.post { Toast.makeText(this, if (ok) "ההגדרות שוחזרו" else "זה לא קובץ הגדרות של האפליקציה", Toast.LENGTH_LONG).show(); if (ok) recreate() } }.start() }
+                    .setNegativeButton("ביטול", null).show() }
             Boxes.PICK_GMAIL -> Boxes.picked(this, data) { redrawBoxes() }
             Boxes.PICK_MANAGER -> { if (Boxes.pickedManager(this, data?.data) != null) { Toast.makeText(this, "המנהל נבחר ונשמר", Toast.LENGTH_SHORT).show(); if (tab == "settings") buildSettings() } }
             Dialogs.PICK_PHONE -> Dialogs.pickedPhone(this, data?.data)

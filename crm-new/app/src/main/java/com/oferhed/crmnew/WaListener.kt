@@ -43,7 +43,9 @@ class WaListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        Thread { Fs.flush(this); try { Filter.process(this) } catch (_: Exception) {} }.start()
+        val app = applicationContext
+        Hourly.arm(app)
+        Thread { Fs.flush(app); try { Filter.process(app) } catch (_: Exception) {}; try { Tasks.flush(app) } catch (_: Exception) {} }.start()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -92,19 +94,22 @@ class WaListener : NotificationListenerService() {
             val app = applicationContext
             // the sender's number, when WhatsApp passes it (a "tel:" address on the message's person)
             val hint = style?.messages?.lastOrNull()?.person?.let { p -> listOfNotNull(p.uri, p.key).firstOrNull { it.startsWith("tel:") }?.removePrefix("tel:") } ?: ""
+            val group = style?.isGroupConversation == true
             Thread {
                 for ((text, at) in messages) {
                     // a chat message comes as a messaging-style notification; the word checks are
                     // only for plain notices, so a resident who writes "גיבוי" still gets through
                     if (style == null && SYSTEM_TEXT.containsMatchIn(text)) continue
                     if (Regex("^\\d+ (הודעות חדשות|new messages)").containsMatchIn(text)) continue
-                    if (Profile.isManager(app, title)) { Tasks.fromManager(app, text, "wa", title); lastSeen = title; continue }
-                    // a voice message: the recording is found and written out first, then it goes in as usual
-                    if (VoiceNotes.handle(app, title, text, pkg, at) { words ->
-                            Filter.incoming(app, title, words, pkg, at)
+                    if (Profile.isManager(app, title)) { Tasks.fromManager(app, text, "wa", title, at); lastSeen = title; continue }
+                    // family and friends: nothing of theirs is read, written out or sent anywhere
+                    if (Filter.isFamily(app, title) || (hint.isNotEmpty() && Filter.isFamily(app, hint))) { WaLog.note(app, title, "ברשימת משפחה וחברים, לא נקלטה"); continue }
+                    // a voice message is saved at once; then the recording is found and written out. Not in a group.
+                    if (!group && VoiceNotes.handle(app, title, text, pkg, at, { Filter.incoming(app, title, text, pkg, at, hint, hold = true) }) { words ->
+                            Filter.voiceDone(app, title, text, pkg, at, words)
                             try { Filter.process(app) } catch (_: Exception) {}
                         }) { lastSeen = title; continue }
-                    Filter.incoming(app, title, text, pkg, at, hint)
+                    Filter.incoming(app, title, text, pkg, at, hint, group)
                     lastSeen = title
                 }
                 try { Filter.process(app) } catch (_: Exception) {}
@@ -160,7 +165,7 @@ class WaListener : NotificationListenerService() {
         Thread {
             if (Filter.isFamily(app, sender)) { MailLog.note(app, "$appName מ-$sender: משפחה וחברים, לא נקלט"); return@Thread }
             // the manager by who sent it, never by the mailbox it came to (a mail to the manager's box is a request like any other)
-            if (Profile.isManager(app, sender)) { Tasks.fromManager(app, text, "mail", sender); MailLog.note(app, "$appName מ-$sender: נכנס למשימות מנהל"); return@Thread }
+            if (Profile.isManager(app, sender)) { Tasks.fromManager(app, text, "mail", sender, at); MailLog.note(app, "$appName מ-$sender: נכנס למשימות מנהל"); return@Thread }
             Filter.incoming(app, sender, "מייל: " + text.take(3000), pkg, at)
             MailLog.note(app, "$appName מ-$sender: התקבל ונבדק עכשיו")
             try { Filter.process(app) } catch (_: Exception) {}

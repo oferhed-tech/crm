@@ -6,6 +6,7 @@ plugins {
 }
 
 android {
+    testOptions { unitTests.isIncludeAndroidResources = true }
     namespace = "com.oferhed.crmnew"
     compileSdk = 34
 
@@ -35,7 +36,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = if (!ksB64.isNullOrBlank()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
+            // without the key a release is not built at all (see the end of this file): one signed with
+            // another key can't be installed over the app on the phone
+            signingConfig = if (!ksB64.isNullOrBlank()) signingConfigs.getByName("release") else null
         }
     }
 
@@ -53,4 +56,11 @@ dependencies {
     implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
     implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
     implementation("com.google.android.gms:play-services-auth:21.2.0")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.13")
+}
+
+gradle.taskGraph.whenReady {
+    if (System.getenv("CRM_KEYSTORE_B64").isNullOrBlank() && allTasks.any { it.name == "packageRelease" })
+        throw GradleException("CRM_KEYSTORE_B64 is missing: a release without the app's own signing key would not update the installed app")
 }

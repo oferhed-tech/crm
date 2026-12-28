@@ -64,13 +64,23 @@ object Archive {
     /** Takes a ticket back out of the archive, as "בטיפול" (or as a new ticket). */
     fun restore(c: Context, t: Fs.Ticket, status: String = "work"): Boolean {
         forget(c, t.id)
-        prefs(c).edit().putStringSet("restored", (restored(c) + t.id).toList().takeLast(2000).toSet()).apply()
+        protect(c, t.id)
         return Fs.updateTicket(c, t.id, mapOf("archived" to false, "status" to status, "autoArch" to false, "closeReason" to "",
             "note" to "הוחזרה מהארכיון לפניות"))
     }
 
     /** Tickets the user brought back: the app never moves them to the archive by itself again. */
     fun restored(c: Context): Set<String> = prefs(c).getStringSet("restored", emptySet()) ?: emptySet()
+
+    /** The user opened this ticket himself (✓, by hand, a shared chat): the app never archives it by itself. */
+    fun protect(c: Context, id: String) = synchronized(this) {
+        val now = restored(c)
+        if (id !in now) prefs(c).edit().putStringSet("restored", (now + id).toList().takeLast(4000).toSet()).commit()
+        Unit
+    }
+
+    /** Open again: an old request to archive it no longer counts. */
+    fun reopened(c: Context, id: String) = forget(c, id)
 
     /** The user looked at a ticket the app archived by itself and agrees: it stays archived and leaves the list. */
     fun keep(c: Context, t: Fs.Ticket) = Fs.updateTicket(c, t.id, mapOf("autoArch" to false))

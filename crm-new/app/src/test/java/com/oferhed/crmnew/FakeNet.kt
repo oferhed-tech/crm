@@ -1,0 +1,104 @@
+package com.oferhed.crmnew
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLConnection
+import java.net.URLStreamHandler
+
+/** The internet of the tests: a small Firestore in memory, and a Gemini that answers what the test decides. Nothing real is called. */
+object FakeNet {
+    val docs = LinkedHashMap<String, JSONObject>()
+    var firestoreDown = false
+    /** (key, model, the resident's words) -> code and verdict. */
+    var gemini: (String, String, String) -> Pair<Int, String> = { _, _, _ -> 200 to "request" }
+    val asked = ArrayList<Triple<String, String, String>>()
+    var sheet: () -> Pair<Int, String> = { 200 to "{\"ok\":true}" }
+
+    fun reset() { docs.clear(); firestoreDown = false; asked.clear(); gemini = { _, _, _ -> 200 to "request" }; sheet = { 200 to "{\"ok\":true}" } }
+    fun tickets() = docs.filterKeys { it.contains("/tickets/") }.values.map { it.getJSONObject("fields") }
+    fun messages() = docs.filterKeys { it.contains("/messages/") }.values.map { it.getJSONObject("fields") }
+
+    private fun answer(method: String, url: String, body: String, key: String): Pair<Int, String> {
+        if (url.contains("generativelanguage")) {
+            if (url.contains("/models?")) return 500 to ""
+            val model = url.substringAfter("/models/").substringBefore(":")
+            synchronized(asked) { asked.add(Triple(key, model, body)) }
+            val (code, v) = gemini(key, model, body)
+            val out = JSONObject().put("verdict", v).put("why", "בדיקה").put("topic", "same").put("priority", "normal")
+            return code to if (code != 200) "{\"error\":{\"message\":\"no\"}}" else JSONObject().put("candidates", JSONArray().put(JSONObject().put("content",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", out.toString())))))).toString()
+        }
+        if (url.contains("script.google")) return sheet()
+        if (url.contains("securetoken") || url.contains("identitytoolkit")) return 200 to "{\"id_token\":\"t\",\"refresh_token\":\"r\",\"user_id\":\"u\",\"expires_in\":\"3600\"}"
+        if (firestoreDown) throw IOException("down")
+        val path = url.substringAfter("/v1/").substringBefore("?")
+        return synchronized(docs) { when {
+            path.endsWith(":runQuery") -> {
+                val q = JSONObject(body).getJSONObject("structuredQuery")
+                val coll = q.getJSONArray("from").getJSONObject(0).getString("collectionId")
+                val f = q.optJSONObject("where")?.optJSONObject("fieldFilter")
+                val a = JSONArray()
+                docs.filterKeys { it.contains("/$coll/") }.values.filter { d -> f == null ||
+                    d.getJSONObject("fields").optJSONObject(f.getJSONObject("field").getString("fieldPath"))?.toString() == f.getJSONObject("value").toString() }
+                    .forEach { a.put(JSONObject().put("document", it)) }
+                200 to a.toString()
+            }
+            path.endsWith(":batchGet") -> {
+                val names = JSONObject(body).getJSONArray("documents")
+                200 to JSONArray((0 until names.length()).map { n -> docs[names.getString(n)]?.let { JSONObject().put("found", it) } ?: JSONObject().put("missing", names.getString(n)) }).toString()
+            }
+            path.endsWith(":commit") -> commit(JSONObject(body).getJSONArray("writes"))
+            method == "GET" -> {
+                val d = docs[path]
+                if (d != null) 200 to d.toString()
+                else if (path.count { it == '/' } % 2 == 1) 200 to JSONObject().put("documents", JSONArray(docs.filterKeys { it.startsWith("$path/") }.values.toList())).toString()
+                else 404 to "{}"
+            }
+            else -> { docs[path] = JSONObject(body).put("name", path).put("updateTime", "2026-01-01T00:00:00Z"); 200 to docs[path].toString() }
+        } }
+    }
+
+    private fun commit(w: JSONArray): Pair<Int, String> {
+        val all = (0 until w.length()).map { w.getJSONObject(it) }
+        for (x in all) { val u = x.optJSONObject("update") ?: continue
+            val e = x.optJSONObject("currentDocument") ?: continue
+            if (e.has("exists") && e.getBoolean("exists") != docs.containsKey(u.getString("name"))) return (if (e.getBoolean("exists")) 404 else 409) to "{}" }
+        for (x in all) {
+            if (x.has("delete")) { docs.remove(x.getString("delete")); continue }
+            val u = x.getJSONObject("update"); val name = u.getString("name")
+            val d = docs.getOrPut(name) { JSONObject().put("name", name).put("updateTime", "2026-01-01T00:00:00Z").put("fields", JSONObject()) }
+            val f = d.getJSONObject("fields"); val new = u.getJSONObject("fields")
+            new.keys().forEach { f.put(it, new.get(it)) }
+        }
+        return 200 to "{}"
+    }
+
+    private class Conn(u: URL) : HttpURLConnection(u) {
+        private val out = ByteArrayOutputStream()
+        private var res: Pair<Int, String>? = null
+        private var key = ""
+        private fun go() = res ?: answer(requestMethod, url.toString(), out.toString("UTF-8"), key).also { res = it }
+        override fun setRequestProperty(k: String, v: String) { if (k == "x-goog-api-key") key = v }
+        override fun getOutputStream() = out
+        override fun getResponseCode() = go().first
+        override fun getInputStream() = ByteArrayInputStream(go().second.toByteArray())
+        override fun getErrorStream() = ByteArrayInputStream(go().second.toByteArray())
+        override fun getHeaderField(n: String?): String? = null
+        override fun connect() {}
+        override fun disconnect() {}
+        override fun usingProxy() = false
+        override fun setRequestMethod(m: String) { method = m }
+    }
+
+    private var on = false
+    fun install() {
+        if (on) return
+        on = true
+        URL.setURLStreamHandlerFactory { p -> if (p == "https") object : URLStreamHandler() { override fun openConnection(u: URL): URLConnection = Conn(u) } else null }
+    }
+}
