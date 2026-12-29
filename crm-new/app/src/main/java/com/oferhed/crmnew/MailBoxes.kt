@@ -117,7 +117,7 @@ object MailBoxes {
         if (Profile.isManager(c, m.name, m.mail)) { Tasks.fromManager(c, text, "mail", m.name, m.at); return true }
         remember(c, m)
         val about = Said.bySubject(c, m.subject)
-        if (about.isNotEmpty() && Said.ofDept(Fs.depts(c) ?: return false, m.name)) {
+        if (about.isNotEmpty() && Said.ofDept(Fs.depts(c) ?: return false, m.name, m.mail)) {
             val t = (Fs.indexOrNull(c) ?: return false).values.firstOrNull { it.id == about && it.status != "closed" }
             if (t != null) return Said.save(c, t, listOf(Fs.Shared(m.name, "מייל: " + words.take(6000), m.at, "dept")), from, mail = true, told = told) >= 0
         }

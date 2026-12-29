@@ -96,6 +96,24 @@ class MailTest : Base() {
         } finally { g.stop() }
     }
 
+    @Test fun aBadMailDoesNotHoldTheOnesAfterIt() {
+        val g = GreenMail(ServerSetup(0, "127.0.0.1", ServerSetup.PROTOCOL_IMAP)); g.start()
+        try {
+            Imap.plainPort = g.imap.port
+            val u = g.setUser("me@example.org", "me@example.org", "p"); val b = Profile.Box("", "imap", "me@example.org", "", "imap")
+            fun raw(s: String) { g.managers.imapHostManager.getInbox(u).appendMessage(MimeMessage(null as javax.mail.Session?, s.replace("\n", "\r\n").byteInputStream()), javax.mail.Flags(), java.util.Date()) }
+            Imap.connect(c, b, "127.0.0.1", "p"); Profile.setBoxes(c, listOf(b)); assertEquals(0, MailBoxes.read(c))
+            raw("From: \"A\" <a@example.com>\nTo: me@example.org\nSubject: one\nContent-Type: multipart/mixed\n\nno boundary, a hole in the road\n")
+            raw("From: \"B\" <b@example.com>\nTo: me@example.org\nSubject: two\nContent-Type: text/plain\nContent-Transfer-Encoding: x-nothing\n\nbroken lamp\n")
+            raw("From: broken <<c@example.com>\nTo: <<<me@example.org\nSubject: three\nContent-Type: text/plain; charset=nope\n\nno light\n")
+            raw("From: \"D\" <d@example.com>\nTo: me@example.org\nSubject: four\nContent-Type: text/plain\n\na good mail\n")
+            repeat(12) { try { Imap.sync(c, b) } catch (_: MailFail) {} }; Filter.process(c)
+            val all = FakeNet.messages().map { s(it, "text") }
+            assertTrue(all.toString(), all.any { it.contains("a good mail") }); assertTrue(all.toString(), listOf("one", "two", "three").all { x -> all.any { it.contains(x) } })
+            assertEquals("each one once", all.size, all.distinct().size)
+        } finally { g.stop() }
+    }
+
     @Test fun microsoftBoxGivesInboxAndSent() {
         Ms.setClient(c, "11111111-2222-3333-4444-555555555555"); assertTrue(Ms.ready(c))
         val b = Profile.Box("", "outlook", "me@example.net", "", "ms"); Profile.setBoxes(c, listOf(b)); assertTrue(MailBoxes.outlookOnScreen(c))

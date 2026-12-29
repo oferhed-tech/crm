@@ -1275,7 +1275,7 @@ class MainActivity : Activity() {
         col.addView(text(13f).apply { this.text = p.msgs.joinToString(" · ") { it.first }; maxLines = 2 })
         if (p.why.isNotEmpty()) col.addView(text(11f, color = Style.T.warn).apply { this.text = p.why; maxLines = 2 })
         // each voice message can be written out (again)
-        for ((s, at, pkg) in p.msgs.takeLast(5)) if (VoiceNotes.seconds(s) != null) { val id = Later.idOf(p.sender, s, pkg.ifBlank { p.pkg }, at)
+        for ((s, at, pkg) in p.msgs.takeLast(5)) if (Words.isVoice(s)) { val id = Later.idOf(p.sender, s, pkg.ifBlank { p.pkg }, at)
             val now = Later.state(this, id)
             col.addView(text(13f, true, Style.T.accent).apply { this.text = "↻ תמלל שנית" + (if (now.isEmpty()) "" else "  ·  $now"); setPadding(0, dp(6), 0, dp(6))
                 setOnClickListener { this.text = "מתמלל..."; Thread { Later.retryVoice(applicationContext, id, p.sender, s, pkg.ifBlank { p.pkg }, at) }.start() } }) }

@@ -228,7 +228,11 @@ object Filter {
 
     /** A held voice message is written out, or could not be ([words] empty): it goes on like any other. */
     fun voiceDone(c: Context, sender: String, text: String, pkg: String, at: Long, words: String) {
-        if (!words(c, sender, text, at, words)) { if (words.isNotEmpty()) incoming(c, sender, words, pkg, at); return }
+        if (!words(c, sender, text, at, words)) {
+            // it already went on, to a ticket: the words take its place there, and no second copy comes in
+            if (words.isNotEmpty() && Fs.replaceText(c, Later.idOf(sender, text, pkg, at), words) == 0) incoming(c, sender, words, pkg, at)
+            return
+        }
         if (join(c, sender)) Fs.flush(c)
     }
 
@@ -295,8 +299,21 @@ object Filter {
         store(c, all); prefs(c).edit().putBoolean("v59", true).commit(); Unit
     }
 
+    /** The first key of a new user: what came before it was typed is looked at now. */
+    fun keyCame(c: Context) {
+        val app = c.applicationContext
+        if (noKeyYet(app)) Thread { try { process(app) } catch (_: Exception) {} }.start()
+    }
+    private fun noKeyYet(c: Context) = load(c).let { all -> all.keys().asSequence().any { all.getJSONObject(it).optString("kind") == "nokey" } }
+    private fun recheckNoKey(c: Context) = synchronized(lock) {
+        if (!Ai.anyKey(c) || !noKeyYet(c)) return@synchronized
+        val all = load(c)
+        for (k in all.keys()) all.getJSONObject(k).let { p -> if (p.optString("kind") == "nokey" && p.optString("state") == "unclear") { p.put("state", "wait").put("tries", 0).put("kind", ""); p.remove("why"); p.remove("retryAt") } }
+        store(c, all); Unit
+    }
+
     private fun round(c: Context) {
-        moveFrom58(c)
+        moveFrom58(c); recheckNoKey(c)
         var next = Long.MAX_VALUE
         val due = ArrayList<String>()
         synchronized(lock) {
@@ -341,9 +358,10 @@ object Filter {
         if (join(c, sender)) return true
         val who = whose(c, sender, p, idx)
         who.ticket?.let { p.put("closed", it.id) }
-        if (who.other) p.put("own", Who.idByNumber(Who.numberOf(c, sender, p.optString("hint"))))
+        if (who.other) p.put("own", Who.ownId(c, sender, p.optString("hint"), p.optString("mail")))
         val texts = texts(p)
-        val r = decide(c, sender, p, texts)
+        // anyone can write a name on a mail: when the address is not that person's, the user decides
+        val r = if (who.strange) Said("unclear", "המייל נשלח בשם \"$sender\", אבל מכתובת אחרת מזו שמוכרת: ${p.optString("mail")}", "addr") else decide(c, sender, p, texts)
         val now = System.currentTimeMillis()
         val seenN = p.getJSONArray("msgs").length()
         return when (r.verdict) {
@@ -453,12 +471,13 @@ object Filter {
     } catch (e: Exception) { 0L }
 
     /** Marks an exchange as being opened, so it is not shown, judged or opened twice. */
-    private fun claim(c: Context, sender: String, closed: String, keep: Boolean, own: String = ""): Boolean = synchronized(lock) {
+    private fun claim(c: Context, sender: String, closed: String, keep: Boolean, own: String = "", strange: Boolean = false): Boolean = synchronized(lock) {
         val all = load(c); val p = all.optJSONObject(sender) ?: return@synchronized false
         if (p.optString("state") == "opening") return@synchronized false
         p.put("state", "opening").put("since", System.currentTimeMillis()).put("keep", keep)
         if (closed.isNotEmpty()) p.put("closed", closed)
         if (own.isNotEmpty()) p.put("own", own)
+        if (strange) p.put("strange", true)
         all.put(sender, p); store(c, all); true
     }
 
@@ -485,7 +504,7 @@ object Filter {
                 about = old?.summary?.takeIf { it.isNotBlank() && it != "-" } ?: place.ifBlank { old?.lastText?.take(60) ?: "" }
             }
         }
-        val phone = if (id == closed && !old?.phone.isNullOrBlank()) "" else Who.numberOf(c, sender, p.optString("hint"), p.optString("mail"))
+        val phone = if (p.optBoolean("strange") || id == closed && !old?.phone.isNullOrBlank()) "" else Who.numberOf(c, sender, p.optString("hint"), p.optString("mail"))
         Fs.enqueue(c, (0 until n).map { i -> val x = m.getJSONObject(i)
             Fs.item(sender, x.getString("t"), x.optString("pkg", p.optString("pkg")), x.getLong("at"), id, prev, about, keep, phone, p.optString("mail")) })
         Who.keepChat(c, p.optString("chat"), id.ifEmpty { Fs.sha(sender) })
@@ -526,7 +545,7 @@ object Filter {
 
     /** The AI learns only from words it really judged, not from a voice message without words or from a time it was busy. */
     private fun teach(c: Context, p: JSONObject, sender: String, answer: String) {
-        if (p.optString("kind") in setOf("voice", "busy", "picture", "nokey", "id", "bulk")) return
+        if (p.optString("kind") in setOf("voice", "busy", "picture", "nokey", "id", "bulk", "addr")) return
         val t = texts(p).filter { !Words.isNoise(it) && !Words.voiceNoWords(it) }
         if (t.isNotEmpty()) Ai.learn(c, "request", t.joinToString(" "), sender, answer)
     }
@@ -539,7 +558,7 @@ object Filter {
         val mine = who?.ticket
         // his ticket opened meanwhile: the messages go there
         if (mine != null && mine.status != "closed" && moveTo(c, sender, mine, "אישרת, הצטרפה לפנייה הפתוחה שלו")) { Archive.protect(c, mine.id); teach(c, p, sender, "request"); Fs.flush(c); return }
-        if (!claim(c, sender, if (mine?.status == "closed") mine.id else "", true, if (who?.other == true) Who.idByNumber(Who.numberOf(c, sender, p.optString("hint"))) else "")) return
+        if (!claim(c, sender, if (mine?.status == "closed") mine.id else "", true, if (who?.other == true) Who.ownId(c, sender, p.optString("hint"), p.optString("mail")) else "", who?.strange == true)) return
         teach(c, p, sender, "request")
         openNow(c, sender, synchronized(lock) { load(c).optJSONObject(sender) } ?: return)
         WaLog.note(c, sender, "אישרת, נפתחה פנייה")
@@ -565,7 +584,7 @@ object Filter {
     // ---------- the judgment itself ----------
 
     /** Before anything goes to the AI: ID numbers, phone numbers, e-mails and addresses are hidden. */
-    fun mask(s: String): String = Words.mask(s)
+    fun mask(s: String): String = People.hide(Words.mask(s))
     /** A greeting, a thanks, a reaction, or a picture with nothing else. */
     fun isNoise(t: String): Boolean = Words.isNoise(t)
 }

@@ -59,17 +59,28 @@ object Profile {
 
     private fun digits(s: String) = s.filter { it.isDigit() }.let { if (it.startsWith("972")) "0" + it.drop(3) else it }
 
-    /** Is this WhatsApp / mail / call from the manager? Matches the name as saved, the number or the address. */
+    private val ADDRESS = Regex("[^\\s@<>\"',;:()]+@[^\\s@<>\"',;:()]+\\.[^\\s@<>\"',;:()]{2,}")
+    /** The mail address in a text ("name <a@b.co.il>"), or "". */
+    fun addressIn(s: String) = ADDRESS.find(s)?.value?.lowercase()?.trim('.').orEmpty()
+    /** Is this a whole mail address? An empty one is fine: the mail is not a must. */
+    fun mailFits(s: String) = s.isBlank() || ADDRESS.matches(s.trim())
+    const val BAD_MAIL = "כתובת המייל של המנהל לא שלמה. היא צריכה להיראות כמו name@example.com"
+
+    /**
+     * Is this WhatsApp / mail / call from the manager? By the number, the name as saved, or the address. A name can be written by
+     * anyone in a mail, so when both the sender's address and the manager's are known only the address counts, whole.
+     */
     fun isManager(c: Context, sender: String, extra: String = ""): Boolean {
         val m = manager(c)
         if (!m.set) return false
         val s = WaListener.clean(sender)
-        if (m.name.isNotBlank() && s == WaListener.clean(m.name)) return true
+        val from = addressIn(extra).ifEmpty { addressIn(s) }; val his = addressIn(m.mail)
+        if (from.isNotEmpty() && his.isNotEmpty()) return from == his
+        if (isManagerName(c, s)) return true
         val d = digits(s)
-        if (m.phone.isNotBlank() && d.length >= 9 && digits(m.phone).takeLast(9) == d.takeLast(9)) return true
-        if (m.mail.isNotBlank() && (s.lowercase().contains(m.mail) || extra.lowercase().contains(m.mail))) return true
-        return false
+        return m.phone.isNotBlank() && d.length >= 9 && digits(m.phone).takeLast(9) == d.takeLast(9)
     }
+    fun isManagerName(c: Context, sender: String) = manager(c).name.let { it.isNotBlank() && WaListener.clean(sender) == WaListener.clean(it) }
 
     // ---------- mailboxes ----------
 

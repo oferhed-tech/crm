@@ -86,14 +86,16 @@ object Who {
 
     // ---------- which ticket ----------
 
-    /** [ticket]: the person's ticket, the open one if there is one. [other]: there is a ticket of that name, but it is someone else's. */
-    class Match(val ticket: Fs.Idx?, val other: Boolean = false)
+    /** [ticket]: the person's ticket, the open one if there is one. [other]: there is a ticket of that name, but it is someone else's.
+     *  [strange]: a mail in the name of someone the app knows, from another address. */
+    class Match(val ticket: Fs.Idx?, val other: Boolean = false, val strange: Boolean = false)
 
     private fun numbersOf(t: Fs.Idx) = (listOf(t.phone, numberIn(t.name)) + t.names.map { numberIn(it) }).map { nine(it) }.filter { it.isNotEmpty() }.toSet()
     private val BEST = compareBy<Fs.Idx>({ if (it.status == "closed") 0 else 1 }, { it.updated })
 
     fun find(c: Context, sender: String, hint: String = "", mail: String = "", chat: String = "", idx: Map<String, Fs.Idx> = Fs.index(c)): Match {
         val name = WaListener.clean(sender)
+        if (mail.isNotBlank()) return byMail(c, name, mail, idx)
         val sure = nine(numberIn(name).ifEmpty { hint })
         val saved = contacts(c, name)
         val mine = HashSet<String>()
@@ -101,7 +103,6 @@ object Who {
         // two contacts with the same name: only the one that holds the number we know
         val fit = if (sure.isEmpty()) saved else saved.filter { l -> l.any { nine(it) == sure } }
         fit.flatten().forEach { mine.add(nine(it)) }
-        if (mine.isEmpty()) nine(numberByMail(c, mail)).takeIf { it.isNotEmpty() }?.let { mine.add(it) }
         val all = idx.values.distinctBy { it.id }
         if (mine.isNotEmpty()) {
             all.filter { t -> numbersOf(t).any { it in mine } }.maxWithOrNull(BEST)?.let { return Match(it) }
@@ -109,7 +110,6 @@ object Who {
             all.filter { it.status != "closed" && numbersOf(it).isEmpty() && contacts(c, WaListener.clean(it.name)).flatten().any { n -> nine(n) in mine } }
                 .maxByOrNull { it.updated }?.let { return Match(it) }
         }
-        if (mail.isNotBlank()) all.filter { it.mail.equals(mail, true) }.maxWithOrNull(BEST)?.let { return Match(it) }
         if (chat.isNotEmpty()) chatTicket(c, chat)?.let { id -> all.firstOrNull { it.id == id } }?.let { return Match(it) }
         val same = idx[name] ?: return Match(null)
         val his = numbersOf(same)
@@ -117,6 +117,23 @@ object Who {
         if (sure.isNotEmpty() && his.isNotEmpty() && his.none { it in mine }) return Match(null, true)
         return Match(same)
     }
+
+    /** A mail: its address decides. The name on it is written by the sender, so it counts only while no other address of that person is known. */
+    private fun byMail(c: Context, name: String, mail: String, idx: Map<String, Fs.Idx>): Match {
+        val all = idx.values.distinctBy { it.id }
+        all.filter { it.mail.equals(mail, true) }.maxWithOrNull(BEST)?.let { return Match(it) }
+        fun holding(n: Set<String>) = if (n.isEmpty()) null else all.filter { t -> numbersOf(t).any { it in n } }.maxWithOrNull(BEST)
+        // the address is saved in the phone's contacts
+        holding(setOf(nine(numberByMail(c, mail))) - "")?.let { return Match(it) }
+        val same = holding(contacts(c, name).flatten().map { nine(it) }.toSet()) ?: idx[name]
+        if (Profile.isManagerName(c, name) && Profile.addressIn(Profile.manager(c).mail).let { it.isNotEmpty() && !it.equals(mail, true) }) return Match(null, same != null, true)
+        if (same == null) return Match(null)
+        return if (same.mail.isNotBlank()) Match(null, true, true) else Match(same)
+    }
+
+    /** The id of a second person's ticket: by the number, or by the mail address. */
+    fun ownId(c: Context, sender: String, hint: String, mail: String) =
+        if (mail.isNotBlank()) Fs.sha("mail:" + mail.lowercase()) else idByNumber(numberOf(c, sender, hint))
 
     /** A ticket of a second person with the same name can't take the id made from the name. */
     fun idByNumber(number: String) = Fs.sha("tel:" + nine(number))

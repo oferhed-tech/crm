@@ -93,9 +93,12 @@ object Said {
     }
 
     /** Someone saved in the app's departments, by name, address or number. */
-    fun ofDept(depts: List<Fs.Dept>, who: String): Boolean {
-        val n = WaListener.clean(who).substringBefore("<").trim()
-        return n.length > 1 && depts.any { d -> d.contacts.any { WaListener.clean(it.first).equals(n, true) } }
+    fun ofDept(depts: List<Fs.Dept>, who: String, mail: String = ""): Boolean {
+        val n = WaListener.clean(who).substringBefore("<").trim(); val from = mail.ifBlank { Profile.addressIn(who) }
+        return depts.any { d -> d.contacts.any { (name, how) ->
+            val his = Profile.addressIn(how)
+            // both addresses are known: the name says nothing
+            if (from.isNotEmpty() && his.isNotEmpty()) from.equals(his, true) else n.length > 1 && WaListener.clean(name).equals(n, true) } }
     }
 
     /**

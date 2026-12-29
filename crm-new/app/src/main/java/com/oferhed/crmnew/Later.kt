@@ -28,9 +28,12 @@ object Later {
     val rev = java.util.concurrent.atomic.AtomicInteger()
     @Volatile private var now = ""
 
-    private fun note(c: Context, id: String, s: String) {
+    /** Why a recording was not written out, for the line under its message. */
+    fun tell(c: Context, id: String, s: String) = note(c, id, s)
+
+    @Synchronized private fun note(c: Context, id: String, s: String) {
         val all = try { JSONObject(p(c).getString("notes", "{}")!!) } catch (_: Exception) { JSONObject() }
-        val day = System.currentTimeMillis() - 86_400_000L
+        val day = System.currentTimeMillis() - 8 * 86_400_000L
         all.keys().asSequence().toList().forEach { if (all.optJSONObject(it)?.optLong("at") ?: 0 < day) all.remove(it) }
         p(c).edit().putString("notes", all.put(id, JSONObject().put("s", s).put("at", System.currentTimeMillis())).toString()).commit()
         rev.incrementAndGet()
@@ -76,9 +79,9 @@ object Later {
 
     /** "תמלל שנית" of a voice message. Its recording is looked for on the phone when the app did not keep where it is. */
     fun retryVoice(c: Context, id: String, sender: String, text: String, pkg: String, at: Long) {
-        val sec = VoiceNotes.seconds(text) ?: return
+        if (!Words.isVoice(text)) return
         press(c, JSONObject().put("id", id).put("kind", "voice").put("sender", sender).put("text", text).put("pkg", pkg).put("at", at)
-            .put("mime", "audio/ogg").put("head", VoiceNotes.head(sec)))
+            .put("mime", "audio/ogg").put("head", VoiceNotes.head(VoiceNotes.seconds(text))))
     }
 
     /** "תמלל שנית" of a recorded call: its message has the recording's address. */
@@ -136,7 +139,7 @@ object Later {
         val call = o.optString("kind") == "call"; val force = o.optBoolean("force")
         val uri = if (o.optString("uri").isNotEmpty()) Uri.parse(o.getString("uri")) else {
             val (u, no) = VoiceNotes.locate(c, id, o.getString("text"), o.getLong("at"))
-            if (u == null) { note(c, id, no); drop(c, o); return }
+            if (u == null) { note(c, id, "לא תומלל: $no"); drop(c, o); return }
             u
         }
         val tmp = File(c.cacheDir, "later_$id.bin")

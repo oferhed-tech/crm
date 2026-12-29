@@ -408,7 +408,7 @@ class TicketActivity : Activity() {
             if (x.kind == "dept" || x.kind == "other") bubble.addView(text(12f, true, Style.T.accent).apply { this.text = x.sender + (if (x.kind == "dept") " (מחלקה)" else "") })
             bubble.addView(text(15f).apply { this.text = x.text })
             bubble.addView(text(10f, color = Style.T.muted).apply { this.text = Export.local(x.at, "HH:mm") + (if (x.source.isNotEmpty()) " · ${x.source}" else "") })
-            if (!mine && VoiceNotes.seconds(x.text) != null) bubble.addView(again(x.id) { Later.retryVoice(applicationContext, x.id, x.sender, x.text, pkgOf(x.source), Archive.millis(x.at)) })
+            if (!mine && Words.isVoice(x.text)) bubble.addView(again(x.id) { Later.retryVoice(applicationContext, x.id, x.sender, x.text, pkgOf(x.source), Archive.millis(x.at)) })
             list.addView(bubble, LinearLayout.LayoutParams(-2, -2).apply {
                 bottomMargin = dp(4)
                 // in a right-to-left screen, START is the right side

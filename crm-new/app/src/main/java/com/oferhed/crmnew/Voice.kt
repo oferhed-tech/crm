@@ -34,7 +34,7 @@ object Voice {
         val masked = if (hit != null) said.replace(hit.second, "[שם]") else said
         var action = ""; var status = ""; var dept = ""; var text = ""; var whenWords = ""
         if (Ai.anyKey(c)) {
-            Ai.voice(c, Filter.mask(masked))?.let { j ->
+            Ai.voice(c, Words.mask(masked))?.let { j ->
                 action = j.optString("action"); status = j.optString("status"); dept = j.optString("dept")
                 text = j.optString("text"); whenWords = j.optString("when")
             }

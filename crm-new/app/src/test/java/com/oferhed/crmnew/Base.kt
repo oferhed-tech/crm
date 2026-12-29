@@ -21,6 +21,7 @@ class FakeContacts : ContentProvider() {
         val path = u.path.orEmpty(); val last = u.lastPathSegment.orEmpty()
         val rows = when {
             path.contains("phone_lookup") -> list.filter { Who.nine(it.number) == Who.nine(last) }
+            path.endsWith("/contacts") -> list
             path.contains("emails/lookup") -> list.filter { it.mail.equals(last, true) }
             sel?.startsWith("contact_id") == true -> list.filter { it.id.toString() == args!![0] }
             else -> list.filter { it.name == args!![0] }
@@ -42,7 +43,7 @@ abstract class Base {
     private fun clear(o: Any, field: String) = (o::class.java.getDeclaredField(field).apply { isAccessible = true }.get(o) as MutableMap<*, *>).clear()
 
     @Before fun start() {
-        FakeNet.install(); FakeNet.reset(); FakeContacts.list.clear()
+        FakeNet.install(); FakeNet.reset(); FakeContacts.list.clear(); People.clear()
         c = RuntimeEnvironment.getApplication()
         // the objects live as long as the test run: nothing of the last test stays
         for ((n, v) in listOf("list" to null, "index" to null, "modeCache" to null, "tasksRead" to null, "followRead" to null)) Fs::class.java.getDeclaredField(n).apply { isAccessible = true }.set(Fs, v)

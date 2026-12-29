@@ -79,15 +79,30 @@ object Imap {
                 val all = (if (since > 0) f.search(javax.mail.search.ReceivedDateTerm(javax.mail.search.ComparisonTerm.GE, java.util.Date(since))).filter { (it.receivedDate?.time ?: 0) > since }
                     else f.getMessagesByUID(from + 1, UIDFolder.LASTUID).filterNotNull()).map { f.getUID(it) to it }.filter { it.first > from }.sortedBy { it.first }
                 val end = if (since > 0) end(f) else 0L
+                // a mail that breaks the connection each time: how many times in a row, so it does not hold the ones after it
+                val bk = "bad_${k}_$n"; val bad = p.getString(bk, "").orEmpty().split(":")
+                fun strikes(uid: Long) = if (bad[0] == uid.toString()) bad.getOrNull(1)?.toIntOrNull() ?: 0 else 0
+                fun broke(uid: Long): Nothing { p.edit().putString(bk, "$uid:${strikes(uid) + 1}").commit(); throw MessagingException("closed") }
                 for (part in all.chunked(30)) {
+                    // read one by one when something in the last reading broke it
+                    if (bad[0].isEmpty()) try {
                     f.fetch(part.map { it.second }.toTypedArray(), FetchProfile().apply { add(FetchProfile.Item.ENVELOPE); add(FetchProfile.Item.CONTENT_INFO); add("List-Unsubscribe") })
+                    } catch (e: MessagingException) { broke(part[0].first) }
                     for ((uid, m) in part) {
-                        val x = try { mail(b, m, n == "out") } catch (_: javax.mail.MessageRemovedException) { null }
+                        val times = strikes(uid)
+                        val x = if (times >= 6) { MailLog.note(c, "${Boxes.typeName(b)}: מייל אחד לא נקרא כי הוא פגום, אפשר לראות אותו בתיבה"); null }
+                        else try { if (times >= 3) poor(b, m, n == "out", false) else mail(b, m, n == "out") } catch (_: javax.mail.MessageRemovedException) { null } catch (e: Exception) {
+                            // a broken connection is tried again; a mail that is written badly must not hold the ones after it
+                            if (!f.isOpen || !s.isConnected) broke(uid)
+                            try { poor(b, m, n == "out", true) } catch (_: javax.mail.MessageRemovedException) { null } catch (_: Exception) {
+                                if (!f.isOpen || !s.isConnected) broke(uid)
+                                MailLog.note(c, "${Boxes.typeName(b)}: מייל אחד לא נקרא כי הוא פגום, אפשר לראות אותו בתיבה"); null } }
                         if (x != null && !MailBoxes.take(c, b, x)) throw MailFail("המייל לא נשמר, אין כרגע חיבור לפניות")
                         if (since == 0L) p.edit().putLong(uk, uid).commit()
                         got++
                     }
                 }
+                if (bad[0].isNotEmpty()) p.edit().remove(bk).commit()
                 if (since > 0) p.edit().putLong(uk, maxOf(end, all.maxOfOrNull { it.first } ?: 0)).putLong(vk, f.uidValidity).commit()
                 f.close(false)
             }
@@ -104,6 +119,18 @@ object Imap {
         val to = (addr(m.getRecipients(Message.RecipientType.TO)) + addr(m.getRecipients(Message.RecipientType.CC))).map { it.address.orEmpty().lowercase() }
         val name = WaListener.clean(from?.personal.orEmpty().trim('"', ' ')).ifEmpty { mail }
         return MailIn("", name, mail, to, m.subject.orEmpty(), words(m), (m.receivedDate ?: m.sentDate)?.time ?: System.currentTimeMillis(), out, m.getHeader("List-Unsubscribe") != null)
+    }
+
+    /** A badly written mail: what can be read of it, each part by itself. */
+    private fun poor(b: Profile.Box, m: Message, out: Boolean, body: Boolean): MailIn? {
+        fun <T> part(none: T, f: () -> T): T = try { f() } catch (e: javax.mail.MessageRemovedException) { throw e } catch (_: Exception) { none }
+        fun head(k: String) = part("") { m.getHeader(k)?.firstOrNull().orEmpty() }
+        val raw = head("From"); val mail = Profile.addressIn(raw)
+        if (out || mail == b.address.lowercase()) return null
+        val name = WaListener.clean(part(raw) { MimeUtility.decodeText(raw) }.substringBefore("<").trim('"', ' ')).ifEmpty { mail }.ifEmpty { "שולח לא ידוע" }
+        val subject = part(head("Subject")) { m.subject.orEmpty() }
+        val text = (if (body) part("") { words(m) } else "").ifBlank { "(תוכן המייל לא נקרא. אפשר לראות אותו בתיבה)" }
+        return MailIn("", name, mail, emptyList(), subject, text, part(System.currentTimeMillis()) { (m.receivedDate ?: m.sentDate)?.time ?: System.currentTimeMillis() }, false, head("List-Unsubscribe").isNotEmpty())
     }
 
     /** The words of a mail: its plain part, else its page without the marks. Attached files are not read. */

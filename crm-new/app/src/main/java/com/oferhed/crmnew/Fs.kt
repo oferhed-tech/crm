@@ -89,7 +89,7 @@ object Fs {
     /** A valid ID token for this phone's anonymous user; signs up the first time. */
     @Synchronized
     fun token(c: Context): String? {
-        mode(c)
+        mode(c); People.load(c)
         val p = prefs(c)
         if (users && p.getString("refresh", null).isNullOrEmpty()) { lastStatus = "צריך להיכנס עם חשבון גוגל"; return null }
         val now = System.currentTimeMillis()
@@ -742,6 +742,8 @@ object Fs {
 
     @Volatile private var index: Pair<Long, Map<String, Idx>>? = null
     fun dropIndex() { index = null }
+    /** The names that were read last, without asking the network. */
+    fun peekIndex(): Map<String, Idx>? = index?.second
 
     fun index(c: Context): Map<String, Idx> = indexOrNull(c) ?: emptyMap()
 
@@ -989,6 +991,7 @@ object Fs {
                 if (w.code !in 200..299) return null
                 prefs(c).edit().putBoolean("seeded", true).putBoolean("seededV2", true).apply()
             }
+            People.setStaff(out)
             out.sortedWith(compareBy({ it.order }, { it.name }))
         } catch (e: Exception) { null }
     }

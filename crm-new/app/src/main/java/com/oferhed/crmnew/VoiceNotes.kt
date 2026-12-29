@@ -31,9 +31,10 @@ object VoiceNotes {
     private const val WAIT_MS = 3 * 60_000L          // how long to wait for the recording to appear (each minute, up to 3)
     private const val LOOK_BACK_MS = 3 * 60_000L     // recordings saved shortly before the notification count too
 
-    private val VOICE = Regex("(?:הודעה קולית|voice message|הקלטה)[^()]*\\((\\d{1,2}):(\\d{2})\\)", RegexOption.IGNORE_CASE)
-    private val pending: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val worker = Executors.newSingleThreadExecutor()
+    /** What is looked for now, and how long it is. */
+    private val pending = ConcurrentHashMap<String, Int>()
+    // several at once, so one recording that does not come does not hold the others
+    private val worker = Executors.newFixedThreadPool(3)
 
     private fun p(c: Context) = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -82,15 +83,10 @@ object VoiceNotes {
 
     /* ---------- matching a notification to a recording ---------- */
 
-    /** Length in seconds written in a voice-message notification, e.g. "🎤 הודעה קולית (0:13)" -> 13. */
-    fun seconds(text: String): Int? {
-        val m = VOICE.find(text) ?: return null
-        // the words of a person about a recording are not a recording
-        if (m.range.first > 8) return null
-        return m.groupValues[1].toInt() * 60 + m.groupValues[2].toInt()
-    }
+    /** Length in seconds written in a voice-message notification, e.g. "🎤 נשלחה הודעה קולית (0:13)" -> 13. */
+    fun seconds(text: String): Int? = Words.voiceSeconds(text)
 
-    fun head(sec: Int) = "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)})"
+    fun head(sec: Int?) = if (sec == null) "🎤 הודעה קולית" else "🎤 הודעה קולית (${sec / 60}:${"%02d".format(sec % 60)})"
 
     // ---------- where the recording of a message is ----------
 
@@ -107,7 +103,7 @@ object VoiceNotes {
         (0 until a.length()).map { a.getJSONObject(it) }.lastOrNull { it.optString("i") == id }?.let { return Uri.parse(it.getString("u")) to "" }
         val sec = seconds(text) ?: return null to "לא ידוע אורך ההקלטה"
         val t = trees(c)
-        if (t.isEmpty()) return null to "צריך לבחור את תיקיית ההודעות הקוליות של וואטסאפ, בהגדרות"
+        if (t.isEmpty()) return null to NO_FOLDER
         val near = try { t.flatMap { recent(c, it, at - LOOK_BACK_MS, 60) } } catch (_: Exception) { return null to "התיקייה של ההודעות הקוליות לא נפתחה" }
         val same = near.filter { it.modified <= at + 15 * 60_000L && it.size in 1..MAX_BYTES }.filter { r -> lengthMs(c, r.uri)?.let { abs(it / 1000.0 - sec) <= 1.2 } == true }
         return when (same.size) { 1 -> same[0].uri to ""; 0 -> null to "ההקלטה לא נמצאה בטלפון"; else -> null to "יש כמה הקלטות באותו זמן ובאותו אורך, ולא ברור איזו מהן" }
@@ -118,31 +114,36 @@ object VoiceNotes {
      * handles itself: it finds the recording, writes it out, and passes the words on ("" when there are none).
      * [first] runs before that, on the caller's thread: the message is saved at once, without its words.
      */
+    const val NO_FOLDER = "צריך לבחור את תיקיית ההודעות הקוליות של וואטסאפ, בהגדרות"
+
     fun handle(c: Context, sender: String, text: String, pkg: String, timestamp: Long, first: () -> Unit, then: (String) -> Unit): Boolean {
-        val sec = seconds(text) ?: return false
+        if (!Words.voiceNoWords(text)) return false
         val ctx = c.applicationContext
+        val id = Later.idOf(sender, text, pkg, timestamp)
+        val sec = seconds(text) ?: run { Later.tell(ctx, id, "לא תומלל: לא ידוע אורך ההקלטה"); return false }
         val trees = trees(ctx)
-        if (trees.isEmpty()) return false
+        if (trees.isEmpty()) { Later.tell(ctx, id, "לא תומלל: $NO_FOLDER"); return false }
         val key = "$sender|$timestamp"
         // WhatsApp posts the chat's notification again with every new message: a voice message already
         // handled is not looked for again, and no copy without the words goes in
         if (key in (p(ctx).getStringSet(KEY_DONE, emptySet()) ?: emptySet())) return true
-        if (!pending.add(key)) return true
+        if (pending.putIfAbsent(key, sec) != null) return true
         first()
         worker.execute {
             var out = ""
             try {
                 val audio = find(ctx, trees, sec, timestamp)
-                if (audio != null) {
+                if (audio.uri == null || audio.bytes == null) Later.tell(ctx, id, "לא תומלל: ${audio.why}")
+                else {
                     val head = head(sec)
-                    keep(ctx, Later.idOf(sender, text, pkg, timestamp), audio.first)
+                    keep(ctx, id, audio.uri)
                     val tmp = java.io.File(ctx.cacheDir, "voice_${Fs.sha(key)}.bin")
-                    val h = try { tmp.writeBytes(audio.second); Ai.transcribe(ctx, tmp, "audio/ogg") } finally { tmp.delete() }
-                    if (h.words != null) { out = "$head: ${h.words}"; keep(ctx, Later.idOf(sender, out, pkg, timestamp), audio.first) }
+                    val h = try { tmp.writeBytes(audio.bytes); Ai.transcribe(ctx, tmp, "audio/ogg") } finally { tmp.delete() }
+                    if (h.words != null) { out = "$head: ${h.words}"; keep(ctx, Later.idOf(sender, out, pkg, timestamp), audio.uri) }
                     // Gemini is busy: the message goes on without its words, and they join it later
-                    else Later.add(ctx, "voice", sender, text, pkg, timestamp, audio.first, "audio/ogg", head, tried = true, why = h.why)
+                    else Later.add(ctx, "voice", sender, text, pkg, timestamp, audio.uri, "audio/ogg", head, tried = true, why = h.why)
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) { Later.tell(ctx, id, "לא תומלל: התיקייה של ההודעות הקוליות לא נפתחה") }
             done(ctx, key)
             pending.remove(key)
             try { then(out) } catch (_: Exception) {}
@@ -152,7 +153,9 @@ object VoiceNotes {
 
     private data class Rec(val uri: Uri, val id: String, val modified: Long, val size: Long)
 
-    private fun find(c: Context, trees: List<Uri>, sec: Int, timestamp: Long): Pair<Uri, ByteArray>? {
+    private class Found(val uri: Uri?, val bytes: ByteArray?, val why: String = "")
+
+    private fun find(c: Context, trees: List<Uri>, sec: Int, timestamp: Long): Found {
         val start = System.currentTimeMillis()
         val since = minOf(timestamp, start) - LOOK_BACK_MS
         val used = (p(c).getStringSet(KEY_USED, emptySet()) ?: emptySet())
@@ -161,21 +164,22 @@ object VoiceNotes {
             val withLength = recent.map { it to lengthMs(c, it.uri) }
             val same = withLength.filter { (_, ms) -> ms != null && abs(ms / 1000.0 - sec) <= 1.2 }.map { it.first }
             val pick: Rec? = when {
-                same.size == 1 -> same[0]
-                same.size > 1 -> return null                                   // two recordings of the same length: don't guess
+                // two messages of the same length, or two such recordings: don't guess
+                same.size > 1 -> return Found(null, null, "יש כמה הקלטות באותו זמן ובאותו אורך, ולא ברור איזו מהן")
+                same.size == 1 -> same[0].takeIf { pending.values.count { abs(it - sec) <= 1 } == 1 }
                 // the phone could not read any length: accept only a single new recording with a single waiting voice message
                 recent.size == 1 && withLength[0].second == null && pending.size == 1 -> recent[0]
                 else -> null
             }
             if (pick != null && stable(c, pick)) {
-                val bytes = c.contentResolver.openInputStream(pick.uri)?.use { it.readBytes() } ?: return null
+                val bytes = c.contentResolver.openInputStream(pick.uri)?.use { it.readBytes() } ?: return Found(null, null, "ההקלטה לא נפתחה")
                 remember(c, pick.id)
-                return pick.uri to bytes
+                return Found(pick.uri, bytes)
             }
             // the first minute: a look every few seconds; then once a minute, up to 3 minutes
             Thread.sleep(if (System.currentTimeMillis() - start < 60_000) 3_000 else 60_000)
         }
-        return null
+        return Found(null, null, "ההקלטה לא נמצאה בטלפון")
     }
 
     /** The recording is complete when its size stops changing. */
@@ -193,6 +197,7 @@ object VoiceNotes {
         p(c).edit().putStringSet(KEY_DONE, all.toSet()).apply()
     }
 
+    @Synchronized
     private fun remember(c: Context, id: String) {
         val used = (p(c).getStringSet(KEY_USED, emptySet()) ?: emptySet()).toMutableList()
         used.add(id)

@@ -90,11 +90,11 @@ object Journal {
 
     /** Masks a text and takes the resident's name (whole, and the first name) out of it. */
     fun hide(s: String, name: String): String {
-        var x = Filter.mask(s)
+        var x = Words.mask(s)
         val n = WaListener.clean(name)
         for (w in listOf(n, n.split(" ").first())) if (w.length >= 2 && w.any { it.isLetter() })
             x = x.replace(Regex("(?<![\\p{L}])([ולבמשהכ]{0,2})" + Regex.escape(w) + "(?![\\p{L}])"), "$1[התושב]")
-        return x
+        return People.hide(x)
     }
 
     // ---------- what waits to be written ----------

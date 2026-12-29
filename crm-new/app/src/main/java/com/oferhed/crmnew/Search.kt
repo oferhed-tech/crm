@@ -55,7 +55,7 @@ object Search {
         if (name != null) { own.add(Part("name", "שם: $name", listOf(name))); masked = masked.replace(name, "[שם]") }
         for (s in Words.streetsIn(q)) { own.add(Part("place", "רחוב: $s", listOf(s))); masked = masked.replace(s, "[כתובת]") }
         Regex("\\d[\\d-]{5,}").find(q)?.let { own.add(Part("phone", "טלפון: ${it.value}", listOf(it.value.filter { x -> x.isDigit() }))); masked = masked.replace(it.value, "[טלפון]") }
-        masked = Filter.mask(masked)
+        masked = Words.mask(masked)
         val j = if (Ai.anyKey(c)) Ai.search(c, masked, now) else null
         val got = if (j != null) read(j, depts, now) else plain(masked, depts, now)
         val a = Asked(q, own + got, j == null)
