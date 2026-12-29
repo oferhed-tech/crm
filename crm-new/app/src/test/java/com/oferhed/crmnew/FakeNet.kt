@@ -14,6 +14,8 @@ import java.net.URLStreamHandler
 object FakeNet {
     val docs = LinkedHashMap<String, JSONObject>()
     var firestoreDown = false
+    /** What the cloud never accepts. */
+    var refuse = ""
     /** The user was taken off the list: his place is closed, and his invitation is not there. */
     var blocked = false
     /** The engine for recordings: code and words. */
@@ -29,7 +31,7 @@ object FakeNet {
     /** Microsoft: (address, form) -> answer. */
     var microsoft: (String, String) -> Pair<Int, String> = { _, _ -> 500 to "{}" }
 
-    fun reset() { docs.clear(); firestoreDown = false; blocked = false; scribe = { 503 to "busy" }; asked.clear(); gemini = { _, _, _ -> 200 to "request" }; text = { null }; sent = JSONObject(); microsoft = { _, _ -> 500 to "{}" }; sheet = { 200 to "{\"ok\":true}" } }
+    fun reset() { docs.clear(); firestoreDown = false; refuse = ""; blocked = false; scribe = { 503 to "busy" }; asked.clear(); gemini = { _, _, _ -> 200 to "request" }; text = { null }; sent = JSONObject(); microsoft = { _, _ -> 500 to "{}" }; sheet = { 200 to "{\"ok\":true}" } }
     fun tickets() = docs.filterKeys { it.contains("/tickets/") }.values.map { it.getJSONObject("fields") }
     fun messages() = docs.filterKeys { it.contains("/messages/") }.values.map { it.getJSONObject("fields") }
 
@@ -67,7 +69,7 @@ object FakeNet {
                 val names = JSONObject(body).getJSONArray("documents")
                 200 to JSONArray((0 until names.length()).map { n -> docs[names.getString(n)]?.let { JSONObject().put("found", it) } ?: JSONObject().put("missing", names.getString(n)) }).toString()
             }
-            path.endsWith(":commit") -> commit(JSONObject(body).getJSONArray("writes"))
+            path.endsWith(":commit") -> if (refuse.isNotEmpty() && body.contains(refuse)) 400 to "{}" else commit(JSONObject(body).getJSONArray("writes"))
             method == "DELETE" -> { docs.remove(path); 200 to "{}" }
             method == "GET" -> {
                 val d = docs[path]
@@ -90,6 +92,7 @@ object FakeNet {
             val d = docs.getOrPut(name) { JSONObject().put("name", name).put("updateTime", "2026-01-01T00:00:00Z").put("createTime", Fs.ts(System.currentTimeMillis())).put("fields", JSONObject()) }
             val f = d.getJSONObject("fields"); val new = u.getJSONObject("fields")
             new.keys().forEach { f.put(it, new.get(it)) }
+            x.optJSONObject("updateMask")?.getJSONArray("fieldPaths")?.let { m -> for (i in 0 until m.length()) if (!new.has(m.getString(i))) f.remove(m.getString(i)) }
             val tr = x.optJSONArray("updateTransforms") ?: JSONArray()
             for (i in 0 until tr.length()) { val t = tr.getJSONObject(i); val k = t.getString("fieldPath")
                 t.optJSONObject("increment")?.let { f.put(k, JSONObject().put("integerValue", ((f.optJSONObject(k)?.optString("integerValue")?.toLongOrNull() ?: 0) + it.getString("integerValue").toLong()).toString())) }

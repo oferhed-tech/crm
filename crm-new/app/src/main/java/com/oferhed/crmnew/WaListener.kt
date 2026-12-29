@@ -141,7 +141,10 @@ class WaListener : NotificationListenerService() {
                     // only for plain notices, so a resident who writes "גיבוי" still gets through
                     if (style == null && SYSTEM_TEXT.containsMatchIn(text)) continue
                     if (Regex("^\\d+ (הודעות חדשות|new messages)").containsMatchIn(text)) continue
-                    if (Profile.isManager(app, title)) { Tasks.fromManager(app, text, "wa", title, at); lastSeen = title; continue }
+                    if (Profile.isManager(app, title)) { lastSeen = title
+                        // his voice message is written out first, and then it is a task with words
+                        if (!VoiceNotes.handle(app, title, text, pkg, at, { Tasks.fromManager(app, text, "wa", title, at, hold = true) }) { words -> Tasks.voiceDone(app, text, at, words) }) Tasks.fromManager(app, text, "wa", title, at)
+                        continue }
                     // family and friends: nothing of theirs is read, written out or sent anywhere
                     if (Filter.isFamily(app, title) || (hint.isNotEmpty() && Filter.isFamily(app, hint))) { WaLog.note(app, title, "ברשימת משפחה וחברים, לא נקלטה"); continue }
                     // a voice message is saved at once; then the recording is found and written out.

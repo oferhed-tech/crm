@@ -14,11 +14,34 @@ import android.widget.Toast
 import org.json.JSONObject
 
 /**
- * "בטל" after an action on a ticket: a bar at the bottom for a few seconds. A tap writes the ticket
- * (or both tickets of a merge) back exactly as it was. A WhatsApp that already went out stays sent.
+ * "בטל" after an action on a ticket: a bar at the bottom for a few seconds. A tap puts back only what
+ * the action changed in the ticket (or in both tickets of a merge); what came in since then stays. A WhatsApp that already went out stays sent.
  */
 object Undo {
-    class Snap(val tickets: List<Pair<String, JSONObject?>>, val msgs: List<String> = emptyList(), val msgsTo: String = "", /** Another way to take it back, for a change of many tickets. */ val own: (() -> Boolean)? = null)
+    class Snap(val tickets: List<Pair<String, JSONObject?>>, val msgs: List<String> = emptyList(), val msgsTo: String = "", /** Another way to take it back, for a change of many tickets. */ val own: (() -> Boolean)? = null) {
+        /** The tickets right after the action: the difference is what the action did. */
+        @Volatile internal var after: Map<String, JSONObject>? = null
+    }
+
+    /** Off the main thread, right after the action. */
+    private fun seeAfter(a: android.content.Context, s: Snap) { if (s.own == null && s.after == null) s.after = s.tickets.mapNotNull { (id, _) -> Fs.rawTicket(a, id)?.let { id to it } }.toMap() }
+
+    /** What belongs to the messages and not to an action of the user. */
+    private val OF_MESSAGES = setOf("lastText", "count", "srcs", "source", "waPkg", "sumCount")
+    private fun num(o: JSONObject?) = o?.optString("integerValue")?.toLongOrNull()
+
+    /** The fields to write so that the action is taken back. A field that changed again since the action is left alone. */
+    internal fun back(before: JSONObject, after: JSONObject?, now: JSONObject, merge: Boolean): Map<String, Any?> {
+        val out = HashMap<String, Any?>(); val then = after ?: now
+        for (k in (before.keys().asSequence() + then.keys().asSequence()).toSet()) {
+            val b = before.optJSONObject(k); val t = then.optJSONObject(k); val n = now.optJSONObject(k)
+            if (b?.toString() == t?.toString() || !merge && k in OF_MESSAGES) continue
+            if (n?.toString() == t?.toString()) out[k] = b
+            // messages that came in after the merge stay counted
+            else if (merge && k == "count" && num(n) != null && num(t) != null) out[k] = JSONObject().put("integerValue", (num(n)!! - num(t)!! + (num(b) ?: 0)).toString())
+        }
+        return out
+    }
 
     private const val SHOW_MS = 7_000L
     private val ui = Handler(Looper.getMainLooper())
@@ -34,7 +57,11 @@ object Undo {
     private fun restore(a: Activity, s: Snap): Boolean {
         s.own?.let { return it() }
         var ok = true
-        for ((id, f) in s.tickets) if (f != null) ok = Fs.putRaw(a, id, f) && ok
+        for ((id, f) in s.tickets) if (f != null) {
+            val now = Fs.rawTicket(a, id)
+            // the ticket went away in the merge: it is made again. Without a connection nothing is written
+            ok = (if (now != null) Fs.putFields(a, id, back(f, s.after?.get(id), now, s.msgsTo.isNotEmpty())) else if (Fs.exists(a, id)) false else Fs.putRaw(a, id, f)) && ok
+        }
         if (s.msgs.isNotEmpty()) ok = Fs.moveMessages(a, s.msgs, s.msgsTo) && ok
         return ok
     }
@@ -43,6 +70,7 @@ object Undo {
     fun offer(a: Activity, label: String, s: Snap, undone: () -> Unit = {}, after: () -> Unit) {
         if ((s.own == null && s.tickets.all { it.second == null }) || a.isFinishing) return
         pending = null
+        val app = a.applicationContext; Thread { seeAfter(app, s) }.start()
         val root = a.findViewById<ViewGroup>(android.R.id.content) ?: return
         root.findViewWithTag<android.view.View>("undo")?.let { root.removeView(it) }
         val d = a.resources.displayMetrics.density

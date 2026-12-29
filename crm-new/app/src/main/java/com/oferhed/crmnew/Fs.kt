@@ -321,18 +321,23 @@ object Fs {
     fun pending(c: Context): Int = synchronized(queueLock) { JSONArray(prefs(c).getString("queue", "[]")).length() }
 
     /** Send queued messages. Each one: a new message document plus its person's ticket, in one write. */
+    private const val NO_MAX = 5
     fun flush(c: Context) = synchronized(flushLock) {
         if (closing) return@synchronized
         val gone = HashSet<String>()
         var sent = 0
         var failed = false
+        val refused = HashMap<String, Int>()
         try {
             val arr = synchronized(queueLock) { JSONArray(prefs(c).getString("queue", "[]")) }
             if (arr.length() == 0) return@synchronized
             val tok = token(c) ?: return@synchronized
             for (i in 0 until arr.length()) {
                 val m = arr.getJSONObject(i)
+                // refused for good a few times: it stays on the phone, the user was told, and it is tried once a day
+                if (m.optInt("no") >= NO_MAX && System.currentTimeMillis() - m.optLong("noAt") < 86_400_000L) continue
                 val code = commit(c, tok, m)
+                if (code in 400..499 && code !in setOf(401, 403, 408, 409, 429)) refused[m.optString("id")] = m.optInt("no") + 1
                 if (code in 200..299) { sent++; gone.add(m.optString("id")) } else if (code == 409) gone.add(m.optString("id"))
             }
         } catch (e: Exception) { failed = true
@@ -344,6 +349,12 @@ object Fs {
                 prefs(c).edit().putString("queue", left.toString()).commit()
             }
         }
+        if (refused.isNotEmpty()) synchronized(queueLock) {
+            val now = JSONArray(prefs(c).getString("queue", "[]"))
+            for (i in 0 until now.length()) now.getJSONObject(i).let { x -> refused[x.optString("id")]?.let { x.put("no", it).put("noAt", System.currentTimeMillis()) } }
+            prefs(c).edit().putString("queue", now.toString()).commit()
+        }
+        refused.count { it.value == NO_MAX }.let { if (it > 0) Notify.show(c, "הודעה לא נשמרת בענן", "גוגל לא מקבל $it הודעות. הן שמורות בטלפון, ואין למחוק את האפליקציה. כדאי לשלוח צילום מסך של ההתראה הזאת.", 5803) }
         val left = pending(c)
         lastStatus = when {
             failed -> "אין חיבור כרגע, ההודעות שמורות בטלפון"
@@ -704,6 +715,16 @@ object Fs {
         val tok = token(c) ?: throw RuntimeException()
         val w = JSONObject().put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", fields))
         val ok = http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
+        if (ok) { touch(id); dropIndex() }
+        ok
+    } catch (e: Exception) { false }
+
+    /** Writes only these fields of a ticket; null takes a field out. The rest of it stays as it is now. */
+    fun putFields(c: Context, id: String, v: Map<String, Any?>): Boolean = try {
+        val tok = token(c) ?: throw RuntimeException()
+        val f = JSONObject(); v.forEach { (k, x) -> if (x != null) f.put(k, x) }
+        val w = JSONObject().put("update", JSONObject().put("name", "$DB/tickets/$id").put("fields", f)).put("updateMask", JSONObject().put("fieldPaths", JSONArray(v.keys.toList()))).put("currentDocument", JSONObject().put("exists", true))
+        val ok = v.isEmpty() || http("POST", "$ROOTURL:commit", JSONObject().put("writes", JSONArray().put(w)).toString(), tok).code in 200..299
         if (ok) { touch(id); dropIndex() }
         ok
     } catch (e: Exception) { false }

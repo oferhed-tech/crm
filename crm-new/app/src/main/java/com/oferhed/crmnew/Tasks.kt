@@ -48,11 +48,27 @@ object Tasks {
      * A message from the manager (WhatsApp or mail): saved as a task, never as a ticket. It is kept on the phone first,
      * and stays there until Firebase has it. WhatsApp posts old messages again; each becomes a task once.
      */
-    fun fromManager(c: Context, text: String, src: String, from: String, at: Long = System.currentTimeMillis()) {
-        val key = "mgr|$src|${text.trim()}|$at"
+    fun fromManager(c: Context, text: String, src: String, from: String, at: Long = System.currentTimeMillis(), hold: Boolean = false) {
+        // "תודה", a greeting or 👍 is no task; a picture or a file from him may be
+        if (Words.isNoise(text) && !Words.isPicture(text)) return
+        val key = keyOf(text, src, at)
         if (!Filter.firstTime(c, key)) return
-        change(c) { it + JSONObject().put("id", Fs.sha(key)).put("text", text).put("src", src).put("from", from).put("at", at) }
-        flush(c)
+        change(c) { it + JSONObject().put("id", Fs.sha(key)).put("text", text).put("src", src).put("from", from).put("at", at).apply { if (hold) put("hold", System.currentTimeMillis() + HOLD) } }
+        if (!hold) flush(c)
+    }
+    private fun keyOf(text: String, src: String, at: Long) = "mgr|$src|${text.trim()}|$at"
+    /** How long his voice message waits to be written out before it is saved without its words. */
+    private const val HOLD = 8 * 60_000L
+
+    /** His voice message was written out ([words]), or could not be (empty). -1: no connection, 0: there is no such task, or the user already changed it. */
+    fun voiceDone(c: Context, text: String, at: Long, words: String): Int {
+        val id = Fs.sha(keyOf(text, "wa", at)); var here = false
+        change(c) { l -> l.onEach { if (it.optString("id") == id) { here = true; it.remove("hold"); if (words.isNotEmpty()) { it.put("text", words); it.remove("prio") } } } }
+        if (here) { flush(c); return 1 }
+        if (words.isEmpty()) return 0
+        val t = (Fs.tasks(c) ?: return -1).firstOrNull { it.id == id && it.text == text.trim() } ?: return 0
+        val made = make(c, words, t.src, t.from)
+        return if (Fs.saveTask(c, t.copy(text = made.text, prio = if (t.prio == "normal") made.prio else t.prio, due = t.due.ifBlank { made.due }))) 1 else -1
     }
 
     /** Sends the manager's tasks that wait on the phone. Off the main thread; one at a time. */
@@ -62,7 +78,7 @@ object Tasks {
             val tried = HashSet<String>()
             while (true) {
                 val a = waiting(c)
-                val o = (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("id") !in tried } ?: return
+                val o = (0 until a.length()).map { a.getJSONObject(it) }.firstOrNull { it.optString("id") !in tried && it.optLong("hold") < System.currentTimeMillis() } ?: return
                 val id = o.getString("id"); tried.add(id)
                 // the AI is asked once, also when the task can't be saved now and is tried again
                 val t = make(c, o.getString("text"), o.getString("src"), o.getString("from")) { x ->

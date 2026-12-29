@@ -509,8 +509,9 @@ class TicketActivity : Activity() {
             CallRecs.split(m.text).second?.let { rec -> links.addView(link("▶ הקלטה") { CallRecs.play(this, rec) }) }
             val brief = CallRecs.brief(m.text)
             if ("סיכום: " in brief) links.addView(link("סיכום") { read("סיכום השיחה", brief.substringAfter("סיכום: ")) })
-            CallRecs.transcript(m.text).takeIf { it.isNotEmpty() }?.let { x -> links.addView(link("תמלול") { read("תמלול השיחה", x) }) }
+            CallRecs.transcript(m.text).takeIf { it.isNotEmpty() }?.let { x -> links.addView(link("תמלול מלא") { read("תמלול השיחה", x) }) }
             col.addView(links)
+            if ("סיכום: " in brief || CallRecs.transcript(m.text).isNotEmpty()) col.addView(link("✎ הסיכום לא מדויק?") { mend(m) })
             if (CallRecs.split(m.text).second != null) col.addView(again(m.id) { Later.retryCall(applicationContext, m) })
         }
         val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -529,6 +530,17 @@ class TicketActivity : Activity() {
         row.addView(link("↻ תמלל שנית") { if (!line.text.startsWith("מתמלל")) { line.text = "מתמלל..."; line.visibility = View.VISIBLE; Thread { f() }.start() } })
         row.addView(line)
         return row
+    }
+
+    /** A call's summary that is not right: the user's own words, or written again from the full transcript. The ticket's summary follows. */
+    private fun mend(m: Fs.Line) {
+        val words = CallRecs.transcript(m.text)
+        fun hand() = ask("תיקון סיכום השיחה", CallRecs.brief(m.text).substringAfter("סיכום: ", "").trim()) { s ->
+            Thread { val ok = Fs.replaceText(this, m.id, CallRecs.mended(m.text, s)) == 1; if (ok) Later.drop(applicationContext, m.id); ui.post { saved(ok) } }.start() }
+        if (words.isEmpty()) { hand(); return }
+        AlertDialog.Builder(this, Style.dialogTheme()).setTitle("הסיכום לא מדויק").setItems(arrayOf("לתקן את הסיכום בעצמי", "לכתוב סיכום חדש מהתמלול", "לקרוא את התמלול המלא")) { _, k ->
+            when (k) { 0 -> hand(); 1 -> { Toast.makeText(this, "כותב סיכום חדש...", Toast.LENGTH_SHORT).show(); Thread { Later.retryBrief(applicationContext, m) }.start() }; else -> read("תמלול השיחה", words) }
+        }.setNegativeButton("ביטול", null).show()
     }
 
     private fun pkgOf(source: String) = listOf("com.whatsapp.w4b", "com.whatsapp").firstOrNull { Fs.labelOf(it) == source } ?: "com.whatsapp.w4b"

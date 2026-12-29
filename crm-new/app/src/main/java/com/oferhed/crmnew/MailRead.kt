@@ -92,6 +92,8 @@ object Said {
         return try { JSONObject(p(c).getString("s", "{}")!!).optString(Fs.sha(s).take(12)) } catch (_: Exception) { "" }
     }
 
+    private fun vague(c: Context, m: Fs.Shared) = !Profile.isMe(c, m.sender) && (Words.voiceNoWords(m.text) || Words.isPicture(m.text))
+
     /** Someone saved in the app's departments, by name, address or number. */
     fun ofDept(depts: List<Fs.Dept>, who: String, mail: String = ""): Boolean {
         val n = WaListener.clean(who).substringBefore("<").trim(); val from = mail.ifBlank { Profile.addressIn(who) }
@@ -107,7 +109,13 @@ object Said {
      */
     fun save(c: Context, t: Fs.Idx, msgs: List<Fs.Shared>, source: String, mail: Boolean, told: Boolean = true): Int {
         val have = Fs.ticketTexts(c, t.id) ?: return -1
-        val add = msgs.filter { m -> val f = Fs.flat(m.text); f !in have && !(mail && f.length > 40 && have.any { it.contains(f) }) }
+        var add = msgs.filter { m -> val f = Fs.flat(m.text); f !in have && !(mail && f.length > 40 && have.any { it.contains(f) }) }
+        // the screen shows only that a recording or a picture is there. The notification of the same minute may have brought it already, with its words
+        if (!mail && add.any { vague(c, it) }) {
+            val here = Fs.ticketMessages(c, t.id) ?: return -1
+            add = add.filter { m -> !vague(c, m) || here.none { x -> kotlin.math.abs(Archive.millis(x.at) - m.at) <= 2 * 60_000L && !Profile.isMe(c, x.sender) &&
+                (if (Words.isVoice(m.text)) Words.isVoice(x.text) else Words.isPicture(x.text)) } }
+        }
         if (add.isEmpty()) return 0
         val n = Fs.saveTo(c, t.id, add, source, if (mail) "mail" else "wa", moves = told)
         if (n <= 0) return -1

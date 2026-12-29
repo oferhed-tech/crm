@@ -1353,7 +1353,8 @@ class MainActivity : Activity() {
         val mm = edit("מייל", m.mail, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
         inner.addView(btn("בחירה מאנשי הקשר") { Boxes.chooseManager(this) })
         inner.addView(mn); inner.addView(mp); inner.addView(mm)
-        inner.addView(btn("שמירת המנהל") { Profile.setManager(this, Profile.Manager(mn.text.toString(), mp.text.toString(), mm.text.toString())); saved() })
+        if (!Profile.mailFits(m.mail)) inner.addView(text(13f, color = Style.T.warn).apply { this.text = Profile.BAD_MAIL + ". עד שתתוקן, מיילים מהמנהל מזוהים רק לפי השם." })
+        inner.addView(btn("שמירת המנהל") { if (!Profile.mailFits(mm.text.toString())) Toast.makeText(this, Profile.BAD_MAIL, Toast.LENGTH_LONG).show() else { Profile.setManager(this, Profile.Manager(mn.text.toString(), mp.text.toString(), mm.text.toString())); saved() } })
 
         inner.addView(h("תיבות מייל"))
         inner.addView(small("מייל אחרון: " + MailLog.last(this).ifBlank { "עוד לא הגיע מייל מאז ההתקנה" }))
@@ -1515,11 +1516,13 @@ class MainActivity : Activity() {
         inner.addView(h("חלון לגיליון גוגל"))
         inner.addView(small("הפניות והמשימות נכתבות לגיליון בדרייב שלך כל כמה דקות. מי שיש לו גישה לגיליון, גם סוכן בינה מלאכותית, יכול לקרוא אותן ולבקש שינוי סטטוס, הערה או מחלקה בלשונית \"בקשות שינוי\". מהגיליון אי אפשר לשלוח הודעה לאף אחד."))
         val su = edit("כתובת ה-Web app של הגיליון", SheetSync.url(this), InputType.TYPE_TEXT_VARIATION_URI)
-        val sc = edit("קוד החיבור מלשונית \"חיבור\"", SheetSync.code(this))
+        // a saved code is not shown again
+        val sc = edit(if (SheetSync.code(this).isBlank()) "קוד החיבור מלשונית \"חיבור\"" else "קוד החיבור שמור. להחלפה מקלידים חדש", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         inner.addView(su); inner.addView(sc)
         val sheetStatus = text(13f).apply { this.text = SheetSync.status(this@MainActivity) }
         inner.addView(btn("שמירה וסנכרון") {
-            SheetSync.set(this, su.text.toString(), sc.text.toString())
+            SheetSync.set(this, su.text.toString(), sc.text.toString().ifBlank { SheetSync.code(this) })
+            if (sc.text.isNotBlank()) { sc.setText(""); sc.hint = "קוד החיבור שמור. להחלפה מקלידים חדש" }
             sheetStatus.text = "מסנכרן..."
             Thread { val ok = SheetSync.sync(this, whole = true); ui.post { sheetStatus.text = (if (ok) SheetSync.lastNote + "\n" else "") + SheetSync.status(this) } }.start()
         })
@@ -1559,7 +1562,7 @@ class MainActivity : Activity() {
             })
             inner.addView(linkStatus)
         } else inner.addView(small("בטלפון החדש מתקינים את האפליקציה ונכנסים עם אותו חשבון גוגל (${Fs.email(this)}). הפניות, המחלקות והגיליון חוזרים לבד. ההגדרות האחרות עוברות בקובץ הגדרות."))
-        inner.addView(small("קובץ ההגדרות כולל את הפרופיל, המנהל, התיבות, המשפחה והחברים, החיבור לגיליון ומה שג'מיני למד. הוא לא כולל מפתחות של בינה מלאכותית, ואותם מקלידים שוב. יש בו פרטים אישיים, לכן לשמור אותו רק אצלך."))
+        inner.addView(small("קובץ ההגדרות כולל את הפרופיל, המנהל, התיבות, המשפחה והחברים, החיבור לגיליון ומה שג'מיני למד. הוא לא כולל מפתחות של בינה מלאכותית ואת קוד החיבור לגיליון, ואותם מקלידים שוב. יש בו פרטים אישיים, לכן לשמור אותו רק אצלך."))
         inner.addView(btn("שמירת קובץ הגדרות") {
             try { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, Backup.NAME), Backup.SAVE) }
             catch (_: Exception) { Toast.makeText(this, "בחירת המקום לא נפתחה", Toast.LENGTH_SHORT).show() }

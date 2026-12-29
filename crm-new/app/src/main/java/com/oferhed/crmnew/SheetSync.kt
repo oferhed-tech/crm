@@ -117,6 +117,7 @@ object SheetSync {
 
     /** For Settings: when it last worked, and what went wrong since. */
     fun status(c: Context): String {
+        if (url(c).isNotBlank() && code(c).isBlank()) return "חסר קוד החיבור. מעתיקים אותו פעם אחת מלשונית \"חיבור\" בגיליון"
         if (!on(c)) return "אין עדיין חיבור לגיליון"
         fun time(at: Long) = java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date(at))
         val ok = okAt(c); val why = p(c).getString("failWhy", "") ?: ""

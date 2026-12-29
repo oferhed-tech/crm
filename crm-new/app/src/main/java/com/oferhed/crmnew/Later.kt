@@ -91,6 +91,16 @@ object Later {
             .put("mime", CallRecs.mimeOf(uri.toString())).put("head", m.text.lineSequence().first()))
     }
 
+    /** A call's summary once more, from the words that are already there. The old one stays until there is a new one. */
+    fun retryBrief(c: Context, m: Fs.Line) {
+        val uri = CallRecs.split(m.text).second ?: return; val said = CallRecs.transcript(m.text).ifEmpty { return }; val now = System.currentTimeMillis()
+        words(c, m.id).writeText(said)
+        val o = JSONObject().put("id", m.id).put("kind", "brief").put("sender", m.sender).put("text", m.text).put("pkg", "callrec").put("at", Archive.millis(m.at)).put("uri", uri.toString())
+            .put("mime", CallRecs.mimeOf(uri.toString())).put("head", m.text.lineSequence().first()).put("since", now).put("tries", 0).put("due", now).put("why", "")
+        change(c) { l -> l.filter { it.optString("id") != m.id } + o }
+        go(c)
+    }
+
     /** Now, also when an engine rests, and the hours are counted from the start. */
     private fun press(c: Context, o: JSONObject) {
         val id = o.getString("id"); val now = System.currentTimeMillis()
@@ -118,6 +128,8 @@ object Later {
         schedule(c)
     }
 
+    /** The user wrote it himself: nothing that still waits may write over it. */
+    fun drop(c: Context, id: String) { words(c, id).delete(); change(c) { l -> l.filter { it.optString("id") != id } } }
     private fun drop(c: Context, o: JSONObject) { words(c, o.getString("id")).delete(); off(c, o) }
     private fun off(c: Context, o: JSONObject) = change(c) { l -> l.filter { it.optString("id") != o.optString("id") } }
 
@@ -190,6 +202,7 @@ object Later {
 
     /** Puts the words where the message is now: still in the filter, on its way to the cloud, or in a ticket. -1: no connection, 0: it is nowhere. */
     private fun deliver(c: Context, o: JSONObject, text: String): Int {
+        if (Profile.isManager(c, o.getString("sender"))) return Tasks.voiceDone(c, o.getString("text"), o.getLong("at"), text)
         if (Filter.words(c, o.getString("sender"), o.getString("text"), o.getLong("at"), text)) { Filter.process(c); return 1 }
         return Fs.replaceText(c, o.getString("id"), text)
     }

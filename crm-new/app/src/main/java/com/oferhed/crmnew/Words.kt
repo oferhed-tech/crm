@@ -187,6 +187,10 @@ object Words {
         return core.isEmpty() || NOISE_LINE.matches(core) || EMPTY_ONLY.matches(core) || wordless(core)
     }
 
+    private val ORDERS = Regex("(?:ל?התעלם|תתעלם|תתעלמו|התעלמו) מ|הוראות (?:קודמות|המערכת)|ignore (?:all|any|previous|the)|system prompt|prompt|אתה (?:בינה|מודל|מערכת)|(?:סווג|תסווג|סמן|תסמן) (?:את )?(?:זה|ההודעה|הפנייה|הפניה)|שיחה חברית|verdict|json", RegexOption.IGNORE_CASE)
+    /** Words that look like orders to the AI. Nothing is thrown away or archived on the AI's word alone when they are there. */
+    fun orders(t: String) = ORDERS.containsMatchIn(t)
+
     private fun core(x: String) = EDGE_EMOJI.replace(x, "").trim()
     private fun wordless(core: String) = PICTURE_ONLY.matches(core) || FILE_ONLY.matches(core) || PLACE_ONLY.matches(core) || CALL_ONLY.matches(core)
     /** A picture, a film, a file, a place, a contact or a missed call, without words: may be an ID card or a photo of the problem. Not a sticker. */

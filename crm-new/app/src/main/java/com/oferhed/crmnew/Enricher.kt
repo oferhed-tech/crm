@@ -58,7 +58,7 @@ object Enricher {
             v["summary"] = e.summary.ifBlank { "-" }; v["urgent"] = e.urgent; v["sumCount"] = t.count; v["solved"] = e.solved || (t.solved && !his)
             if (!t.manual && (t.status != "dept" || t.div.isEmpty()) && e.div.isNotBlank()) { v["div"] = e.div; v["dep"] = e.dep }
             // a voice message nobody wrote out may hold a request: such a ticket is never archived without the user
-            if (msgs.any { Words.voiceNoWords(it.text) }) Archive.protect(c, t.id)
+            if (msgs.any { Words.voiceNoWords(it.text) || Words.orders(it.text) }) Archive.protect(c, t.id)
             Fs.updateTicket(c, t.id, v, mark = false)
             if (e.now.isNotBlank() && Fs.setNow(c, t.id, Journal.back(e.now, t.name))) Journal.nowDone(c, t.id)
             p(c).edit().putStringSet("reqChecked", (checked + t.id).toList().takeLast(3000).toSet()).apply()

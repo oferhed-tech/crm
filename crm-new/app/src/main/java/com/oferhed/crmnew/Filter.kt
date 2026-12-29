@@ -447,6 +447,7 @@ object Filter {
         val why = if (one.verdict == "unclear") one.why else two.why
         return when {
             id && !screen -> Said("unclear", if (none) "נשלח מספר תעודת זהות או מספר דומה" else why, "id")
+            none && texts.any { Words.orders(it) } -> Said("unclear", "יש בהודעה ניסוח שנראה כמו הוראה לבינה המלאכותית")
             none && voice -> Said("unclear", "יש גם הודעה קולית שלא תומללה", "voice")
             none && p.optBoolean("wasUnclear") -> Said("unclear", why)
             none -> Said("noise", why)

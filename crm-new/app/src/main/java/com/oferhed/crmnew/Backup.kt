@@ -8,8 +8,8 @@ import org.json.JSONObject
 
 /**
  * The settings in one file, for moving to a new phone. Only what is listed here: no AI keys, no sign-in, no tickets
- * (those are in Firebase) and nothing that belongs to this phone alone. It holds the family list and the sheet's
- * connection code, so it is for the user only.
+ * (those are in Firebase), not the sheet's connection code, and nothing that belongs to this phone alone. It holds the family list,
+ * so it is for the user only.
  */
 object Backup {
     const val SAVE = 58; const val OPEN = 59
@@ -19,7 +19,7 @@ object Backup {
     private val TAKE: List<Pair<String, (String) -> Boolean>> = listOf(
         "crmnew_profile" to { _ -> true },
         "crmnew_filter" to { k -> k in setOf("family", "familyPhones", "quietSec", "reopenDays", "openChat") },
-        "crmnew_sheet" to { k -> k in setOf("url", "code") },
+        "crmnew_sheet" to { k -> k == "url" },
         "crmnew_ai" to { k -> k in setOf("rules", "mode", "transcriber", "gptModel", "strongCap") || k.startsWith("learn_") || k.startsWith("job_") },
         "crmnew_morning" to { k -> k in setOf("on", "hour") },
         "crmnew_archive" to { k -> k == "restored" },

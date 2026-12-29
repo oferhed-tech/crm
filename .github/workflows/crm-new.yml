@@ -36,7 +36,8 @@ jobs:
       - name: Rename
         run: cp crm-new/app/build/outputs/apk/release/app-release.apk crm-new.apk
       - name: Publish as a release
-        uses: softprops/action-gh-release@v2
+        # by its exact version (2.6.2): a name like "v2" can be moved to other code
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65
         with:
           tag_name: crm-new-latest
           target_commitish: crm-new

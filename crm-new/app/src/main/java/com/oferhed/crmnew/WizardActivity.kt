@@ -58,8 +58,8 @@ class WizardActivity : Activity() {
         page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(14), 0, 0) }
         root.addView(ScrollView(this).apply { addView(page) }, LinearLayout.LayoutParams(-1, 0, 1f))
         val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        back = btn("סגירה") { if (step == 0) finishWizard() else { commit(); step--; draw() } }
-        next = btn("הבא") { commit(); if (step == STEPS - 1) finishWizard() else { step++; draw() } }
+        back = btn("סגירה") { if (step == 0) finishWizard() else { if (wrong()) return@btn; commit(); step--; draw() } }
+        next = btn("הבא") { if (wrong()) return@btn; commit(); if (step == STEPS - 1) finishWizard() else { step++; draw() } }
         skip = btn("דלג") { save.clear(); if (step == STEPS - 1) finishWizard() else { step++; draw() } }
         nav.addView(back, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
         nav.addView(skip, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
@@ -71,12 +71,15 @@ class WizardActivity : Activity() {
 
     override fun onResume() { super.onResume(); if (pages[step] == "allow") draw() }
 
+    /** What is wrong on this page, or null. The page stays open until it is right, or skipped. */
+    private var check: () -> String? = { null }
+    private fun wrong(): Boolean { val s = check() ?: return false; Toast.makeText(this, s, Toast.LENGTH_LONG).show(); return true }
     private fun commit() { save.forEach { it() }; save.clear() }
 
     private fun finishWizard() { commit(); Profile.setWizardDone(this); finish() }
 
     private fun draw() {
-        save.clear()
+        save.clear(); check = { null }
         dots.removeAllViews()
         for (i in 0 until STEPS) dots.addView(View(this).apply {
             background = GradientDrawable().apply { cornerRadius = dp(3).toFloat(); setColor(if (i <= step) Style.T.accent else Style.T.border) }
@@ -106,6 +109,7 @@ class WizardActivity : Activity() {
                 val p = edit("טלפון", m.phone, InputType.TYPE_CLASS_PHONE)
                 val e = edit("מייל", m.mail, InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
                 page.addView(n); page.addView(p); page.addView(e)
+                check = { if (Profile.mailFits(e.text.toString())) null else Profile.BAD_MAIL }
                 save.add { Profile.setManager(this, Profile.Manager(n.text.toString(), p.text.toString(), e.text.toString())) }
             }
             "mail" -> {
@@ -183,7 +187,7 @@ class WizardActivity : Activity() {
                 title("בינה מלאכותית", "היא מחליטה אם הודעה היא פנייה, מסכמת ומתמללת. צריך מפתח Gemini, והוא חינמי. המפתחות נשמרים רק בטלפון.")
                 page.addView(text(15f).apply { text = "איך מוציאים מפתח:\n1. לוחצים על הכפתור למטה ונכנסים עם חשבון גוגל.\n2. מאשרים את התנאים, אם מופיעים.\n3. לוחצים Create API key. אם נשאלים על פרויקט, משאירים את מה שמוצע.\n4. מעתיקים את המפתח, חוזרים לכאן ומדביקים."; setPadding(0, 0, 0, dp(6)) })
                 page.addView(btn("פתיחת הדף של המפתח") { try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/apikey"))) } catch (_: Exception) { Toast.makeText(this, "הדף לא נפתח: aistudio.google.com/apikey", Toast.LENGTH_LONG).show() } })
-                page.addView(text(13f, color = Style.T.muted).apply { text = "במפתח חינמי גוגל יכולה להשתמש בתוכן כדי לשפר את המוצרים שלה. לפני כל שליחת טקסט מוסתרים תעודות זהות, טלפונים, מיילים וכתובות. הקלטות נשלחות כמו שהן."; setPadding(0, dp(4), 0, dp(8)) })
+                page.addView(text(13f, color = Style.T.muted).apply { text = "במפתח חינמי גוגל יכולה להשתמש בתוכן כדי לשפר את המוצרים שלה. לפני כל שליחת טקסט מוסתרים מספרים מזהים (תעודת זהות, טלפון, כרטיס, חשבון בנק, רכב), מיילים, כתובות ושמות מלאים שהאפליקציה מכירה. הקלטות נשלחות כמו שהן."; setPadding(0, dp(4), 0, dp(8)) })
                 val g = edit(if (Ai.geminiKey(this).isBlank()) "מפתח Gemini" else "יש מפתח Gemini שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
                 val c = edit(if (Ai.claudeKey(this).isBlank()) "מפתח Claude (לא חובה)" else "יש מפתח Claude שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
                 val x = edit(if (Ai.gptKey(this).isBlank()) "מפתח GPT (לא חובה)" else "יש מפתח GPT שמור", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)

@@ -142,6 +142,12 @@ object CallRecs {
     fun full(head: String, s: Ai.Call, uri: Uri) = head + "\n" + (if (s.line.isNotEmpty()) "בקצרה: ${s.line}\n" else "") + "סיכום: ${s.summary}" +
         (if (s.transcript.isNotEmpty()) "\n$SCRIPT\n${s.transcript}" else "") + "\n[הקלטה] $uri"
 
+    /** The user's own summary, in place of the one that was written. The short line is taken from it, and the words stay. */
+    fun mended(text: String, summary: String): String {
+        val b = brief(text)
+        return b.lineSequence().first() + "\nסיכום: " + summary.trim() + text.substring(b.length)
+    }
+
     /** The words are here and the summary is still to come; a summary from before stays until there is a new one. */
     fun words(head: String, old: String, words: String, uri: Uri): String {
         val b = brief(old)

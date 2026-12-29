@@ -87,8 +87,9 @@ object UserSheet {
             t.srcs.joinToString(" ") { Export.srcName(it) }, Export.local(t.updated), if (t.archived) "כן" else "")))
         val base = "https://sheets.googleapis.com/v4/spreadsheets/${id(c)}/values/"
         val range = URLEncoder.encode("$TAB!A1:J", "UTF-8")
-        Fs.http("POST", base + URLEncoder.encode("$TAB!A1:J", "UTF-8") + ":clear", "{}", tok)
         val r = Fs.http("PUT", base + range + "?valueInputOption=RAW", JSONObject().put("values", rows).toString(), tok)
+        // the new rows are in: only now what is left under them goes, so a failed writing never leaves an empty sheet
+        if (r.code in 200..299) Fs.http("POST", base + URLEncoder.encode("$TAB!A${rows.length() + 1}:J", "UTF-8") + ":clear", "{}", tok)
         note(c, if (r.code in 200..299) "הגיליון עודכן ב-" + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date()) + " (${tickets.size} פניות)"
             else "עדכון הגיליון לא הצליח (${r.code})")
     }
