@@ -405,7 +405,7 @@ class TicketActivity : Activity() {
                 background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setColor(if (mine) Style.T.mine else Style.T.surface) }
             }
             // in a mail conversation someone else can write too
-            if (x.kind == "dept" || x.kind == "other") bubble.addView(text(12f, true, Style.T.accent).apply { this.text = x.sender + (if (x.kind == "dept") " (מחלקה)" else "") })
+            if (x.kind == "dept" || x.kind == "other" || x.kind == BotIn.KIND) bubble.addView(text(12f, true, Style.T.accent).apply { this.text = x.sender + (if (x.kind == "dept") " (מחלקה)" else "") })
             bubble.addView(text(15f).apply { this.text = x.text })
             bubble.addView(text(10f, color = Style.T.muted).apply { this.text = Export.local(x.at, "HH:mm") + (if (x.source.isNotEmpty()) " · ${x.source}" else "") })
             if (!mine && Words.isVoice(x.text)) bubble.addView(again(x.id) { Later.retryVoice(applicationContext, x.id, x.sender, x.text, pkgOf(x.source), Archive.millis(x.at)) })

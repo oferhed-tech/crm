@@ -237,7 +237,7 @@ object Journal {
             if (had != null && !last) continue
             // the user reworded this line: what he wrote after it gets a line of its own
             if (had?.edited == true) { my = my.filter { it.first > Archive.millis(had.at) }; if (my.isEmpty()) continue; key = Fs.sha("walog|$id|${my.first().first}|$mail") }
-            val theirs = all.filter { it.source != Fs.LOG && it.source != "הערה" && it.source != "שיחה" && it.source != "שיחה מוקלטת" && !Profile.isMe(c, it.sender) }.map { Triple(Archive.millis(it.at), Enricher.role(c, it), it.text) }
+            val theirs = all.filter { it.source != Fs.LOG && it.source != "הערה" && it.source != "שיחה" && it.source != "שיחה מוקלטת" && !Enricher.ours(c, it) }.map { Triple(Archive.millis(it.at), Enricher.role(c, it), it.text) }
                 .filter { x -> my.none { it.second == x.third.take(1500) } }
                 .filter { it.first in (my.first().first - (if (mail) 14 * 24 else 6) * 3_600_000L)..(my.last().first + 3_600_000L) }.takeLast(12)
             val talk = (my.map { Triple(it.first, it.third, it.second) } + theirs).sortedBy { it.first }.map { it.second + ": " + hide(it.third.take(700), t.name) }

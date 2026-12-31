@@ -72,6 +72,7 @@ class WaListener : NotificationListenerService() {
         val app = applicationContext
         Clock.listener = true
         Hourly.arm(app)
+        BotIn.go(app)
         Thread { Fs.flush(app); try { Filter.process(app) } catch (_: Exception) {}; try { Tasks.flush(app) } catch (_: Exception) {} }.start()
     }
 
@@ -84,6 +85,7 @@ class WaListener : NotificationListenerService() {
             MailBoxes.bg(applicationContext)
             CallRecs.scan(applicationContext)
             Later.go(applicationContext)
+            BotIn.go(applicationContext)
             Thread { try { Journal.process(applicationContext) } catch (_: Exception) {} }.start()
             val n = sbn.notification ?: return
             MailLog.seen(applicationContext, sbn.packageName)

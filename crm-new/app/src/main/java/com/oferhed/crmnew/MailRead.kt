@@ -110,6 +110,8 @@ object Said {
     fun save(c: Context, t: Fs.Idx, msgs: List<Fs.Shared>, source: String, mail: Boolean, told: Boolean = true): Int {
         val have = Fs.ticketTexts(c, t.id) ?: return -1
         var add = msgs.filter { m -> val f = Fs.flat(m.text); f !in have && !(mail && f.length > 40 && have.any { it.contains(f) }) }
+        // what the WhatsApp assistant wrote looks like the user's own words, and is not: the assistant sends it by itself
+        add = add.filter { m -> !(Profile.isMe(c, m.sender) && BotIn.wrote(c, m.text)) }
         // the screen shows only that a recording or a picture is there. The notification of the same minute may have brought it already, with its words
         if (!mail && add.any { vague(c, it) }) {
             val here = Fs.ticketMessages(c, t.id) ?: return -1

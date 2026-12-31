@@ -94,6 +94,12 @@
             </intent-filter>
         </activity>
 
+        <!-- the WhatsApp assistant (a MacroDroid macro) sends here; nothing is taken without the code from Settings -->
+        <receiver android:name=".BotReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.oferhed.crmnew.BOT" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".FilterAlarm" android:exported="false" />
         <receiver android:name=".HourlyAlarm" android:exported="false" />
         <receiver android:name=".AutoAct" android:exported="false" />

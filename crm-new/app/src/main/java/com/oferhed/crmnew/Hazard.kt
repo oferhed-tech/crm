@@ -99,7 +99,7 @@ object Hazard {
         // the first messages say where it is; ten more messages are read again, not every "תודה"
         for (t in open.filter { x -> o.optJSONObject(x.id).let { it == null || x.count >= it.optLong("n") + 10 } }.take(max)) {
             val m = Fs.ticketMessages(c, t.id) ?: break
-            val w = m.filter { it.source != "הערה" && it.kind != "dept" && !Profile.isMe(c, it.sender) }.take(40).joinToString("\n") { it.text.take(1500) }
+            val w = m.filter { it.source != "הערה" && it.kind != "dept" && !Enricher.ours(c, it) }.take(40).joinToString("\n") { it.text.take(1500) }
             o.put(t.id, JSONObject().put("n", t.count).put("s", JSONArray(Words.streetsIn(w))).put("p", JSONArray(placesIn(w))).put("k", Search.kindOf(w))); any = true
         }
         if (any) p(c).edit().putString("facts", o.toString()).commit()

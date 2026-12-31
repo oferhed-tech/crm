@@ -552,17 +552,43 @@ object Filter {
     }
 
     /** ✓: open a ticket. Off the main thread. */
-    fun accept(c: Context, sender: String) {
+    fun accept(c: Context, sender: String) = open(c, sender, true)
+
+    /**
+     * The WhatsApp assistant talked with him and it is a request: his ticket opens, with what already waits here,
+     * or with [words] when nothing does. False: can't be done now.
+     */
+    fun fromBot(c: Context, sender: String, words: List<String>, at: Long, hint: String): Boolean {
+        if (Fs.indexOrNull(c) == null) return false
+        synchronized(lock) {
+            val all = load(c); val old = all.optJSONObject(sender)
+            if (old?.optString("state") == "opening") return false
+            val p = if (old != null && old.getJSONArray("msgs").length() > 0) old else {
+                val pkg = "com.whatsapp.w4b"; val msgs = JSONArray()
+                words.forEachIndexed { i, t -> msgs.put(JSONObject().put("t", t).put("at", at - (words.size - i) * 1000L).put("pkg", pkg)) }
+                saveSeen(c, seenList(c) + words.map { wordsKey(sender, it) })
+                JSONObject().put("sender", sender).put("pkg", pkg).put("msgs", msgs).put("state", "wait").put("screen", false).put("last", System.currentTimeMillis())
+            }
+            if (hint.isNotEmpty()) p.put("hint", hint)
+            all.put(sender, p); store(c, all)
+        }
+        open(c, sender, false)
+        return true
+    }
+
+    /** [learn]: the user himself said so, and the AI learns from it. */
+    private fun open(c: Context, sender: String, learn: Boolean) {
+        val by = if (learn) "אישרת" else BotIn.LABEL
         val p = synchronized(lock) { load(c).optJSONObject(sender) } ?: return
         val idx = Fs.indexOrNull(c)
         val who = idx?.let { whose(c, sender, p, it) }
         val mine = who?.ticket
         // his ticket opened meanwhile: the messages go there
-        if (mine != null && mine.status != "closed" && moveTo(c, sender, mine, "אישרת, הצטרפה לפנייה הפתוחה שלו")) { Archive.protect(c, mine.id); teach(c, p, sender, "request"); Fs.flush(c); return }
+        if (mine != null && mine.status != "closed" && moveTo(c, sender, mine, "$by, הצטרפה לפנייה הפתוחה שלו")) { Archive.protect(c, mine.id); if (learn) teach(c, p, sender, "request"); Fs.flush(c); return }
         if (!claim(c, sender, if (mine?.status == "closed") mine.id else "", true, if (who?.other == true) Who.ownId(c, sender, p.optString("hint"), p.optString("mail")) else "", who?.strange == true)) return
-        teach(c, p, sender, "request")
+        if (learn) teach(c, p, sender, "request")
         openNow(c, sender, synchronized(lock) { load(c).optJSONObject(sender) } ?: return)
-        WaLog.note(c, sender, "אישרת, נפתחה פנייה")
+        WaLog.note(c, sender, "$by, נפתחה פנייה")
         Fs.flush(c)
     }
 

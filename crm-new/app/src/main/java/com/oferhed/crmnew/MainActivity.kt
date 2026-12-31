@@ -1409,6 +1409,11 @@ class MainActivity : Activity() {
         inner.addView(h("צ'אטים ומיילים שנקראו מהמסך"))
         inner.addView(small((if (ScreenReader.on(this)) "" else "קריאת הצ'אט כבויה עכשיו, ולכן התשובות שלך לא נקלטות.\n") + (if (readLines.isEmpty()) "עוד לא נקרא צ'אט או מייל מאז העדכון." else readLines.take(12).joinToString("\n"))))
 
+        inner.addView(h("חיבור לעוזר הדיגיטלי"))
+        inner.addView(small("העוזר הדיגיטלי שעונה בוואטסאפ (מאקרו ב-MacroDroid) שולח לכאן את השיחה ואת הסיכום. כשהוא שואל, הפנייה \"מחכה לתושב\", וכשהוא מסיים היא \"חדשה\". הוא לא משנה פנייה שבטיפול ולא סוגר. " +
+            "מעתיקים את הקוד ומדביקים אותו ב-MacroDroid במשתנה pn_crm_code.\n" + (BotIn.lastAt(this).let { if (it == 0L) "עוד לא התקבלה הודעה מהעוזר." else "התקבל לאחרונה: " + java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.US).format(java.util.Date(it)) })))
+        inner.addView(btn("העתקת הקוד") { Wa.copy(this, BotIn.code(this)); Toast.makeText(this, "הקוד הועתק", Toast.LENGTH_SHORT).show() })
+
         inner.addView(h("בדיקת צ'אט פתוח"))
         inner.addView(small("כשזה פעיל, ופותחים צ'אט של אדם שאין לו פנייה פתוחה, האפליקציה בודקת את ההודעות שהוא כתב ב-24 השעות האחרונות. אם נראית בקשה, היא מחכה ב\"לא ברור\" ולא נפתחת לבד. לא נבדקים: קבוצות, משפחה וחברים, המנהל, והודעות שלך. חשוב לדעת: גם שיחות פרטיות של מי שלא ברשימת המשפחה יישלחו לבינה המלאכותית, אחרי הסתרת פרטים מזהים. לכן הבדיקה הזאת פועלת רק עם מפתח Gemini בתשלום, שבו גוגל לא משתמשת בתוכן לשיפור המוצרים שלה." + (if (Ai.paidKey(this).isBlank()) " כרגע אין מפתח בתשלום, ולכן היא לא פועלת." else "")))
         inner.addView(Switch(this).apply { text = "לבדוק גם צ'אטים פתוחים"; isChecked = Filter.openChat(this@MainActivity); setPadding(0, dp(6), 0, 0)
